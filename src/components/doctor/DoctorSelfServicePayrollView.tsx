@@ -29,8 +29,9 @@ export function DoctorSelfServicePayrollView() {
   const fetchProfile = async () => {
     setLoading(true);
     setError(null);
+    setProfile(null);
     try {
-      const res = await fetch("/api/doctor/profile");
+      const res = await fetch("/api/doctor/profile", { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
         setProfile(data.doctor);

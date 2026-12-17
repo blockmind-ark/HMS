@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -16,7 +16,7 @@ export async function PATCH(
       return NextResponse.json({ error: "Unauthorized. Admin privileges required." }, { status: 401 });
     }
 
-    const serviceId = params.id;
+    const serviceId = (await params).id;
     const body = await req.json();
 
     const parseResult = TokenServiceUpdateSchema.safeParse(body);
@@ -81,7 +81,7 @@ export async function PATCH(
 
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -89,7 +89,7 @@ export async function DELETE(
       return NextResponse.json({ error: "Unauthorized. Admin privileges required." }, { status: 401 });
     }
 
-    const serviceId = params.id;
+    const serviceId = (await params).id;
     const existing = await prisma.tokenService.findUnique({
       where: { id: serviceId },
     });

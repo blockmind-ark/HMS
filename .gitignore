@@ -28,3 +28,11 @@ next-env.d.ts
 /backups/*.sql
 
 
+
+# All runtime secret files
+.env
+.env.*
+!.env.example
+!.env.prod.example
+.vercel
+.env*

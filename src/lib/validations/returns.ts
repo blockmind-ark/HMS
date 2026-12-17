@@ -9,6 +9,7 @@ export const ReturnItemSchema = z.object({
     .min(1, "Quantity returned must be at least 1"),
   unitPrice: z
     .number()
+    .finite()
     .min(0, "Unit price cannot be negative"),
 });
 

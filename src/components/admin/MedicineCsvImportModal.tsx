@@ -366,15 +366,15 @@ export function MedicineCsvImportModal({
                     <span className="font-bold text-slate-700">3. Selling Price:</span> Numeric data type &ge; 0
                   </div>
                   <div>
-                    <span className="font-bold text-slate-700">4. Quantity (QTY):</span> Whole integer &ge; 0
+                    <span className="font-bold text-slate-700">4. Quantity (QTY):</span> Positive whole integer
                   </div>
                 </div>
                 <div className="text-[10px] text-slate-500 pt-1 space-y-0.5 border-t border-slate-200">
                   <p>
-                    <strong>Policy:</strong> Special characters restricted to clinical punctuation (<code className="font-mono bg-slate-200 px-1 rounded">- . / % ( ) + &amp; &apos; ,</code>). <strong>Duplicates are permitted freely.</strong>
+                    <strong>Policy:</strong> Special characters restricted to clinical punctuation (<code className="font-mono bg-slate-200 px-1 rounded">- . / % ( ) + &amp; &apos; ,</code>). Repeated upload rows reuse the original intake request.
                   </p>
                   <p className="text-slate-400">
-                    Optional fields: Purchase Cost, Low-Stock Threshold, Per Off (%), Batch No, Expiry Date.
+                    Purchase Cost, Batch No and Expiry Date are required. Low Stock Threshold and Per Off (%) are optional.
                   </p>
                 </div>
               </div>

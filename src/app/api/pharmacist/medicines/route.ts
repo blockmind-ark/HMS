@@ -2,10 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { sellableStock } from "@/lib/pharmacy/availability";
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions);
-  if (!session) {
+  if (!session || !["ADMIN","PHARMACIST"].includes(session.user.role)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -13,6 +14,7 @@ export async function GET(req: NextRequest) {
   const query = searchParams.get("query")?.trim() || "";
   const category = searchParams.get("category")?.trim() || "";
   const itemType = (searchParams.get("itemType")?.trim() || "ALL").toUpperCase(); // "ALL" | "MEDICINE" | "SURGICAL"
+  const outOfStockOnly = searchParams.get("outOfStockOnly") === "true";
   const lowStockOnly = searchParams.get("lowStockOnly") === "true";
   // Optional pagination: legacy callers still receive the complete result.
   const pageParam = searchParams.get("page");
@@ -59,15 +61,16 @@ export async function GET(req: NextRequest) {
   // All catalogue reads share a snapshot, including totals and page details.
   return prisma.$transaction(async (tx) => {
   // Keep global low-stock counts accurate while fetching full batch details only for the page.
-  const stockWhere = { approvalStatus: "APPROVED" as const, quantity: { gt: 0 } };
+  const stockWhere = sellableStock();
   const orderBy = [{ itemType: "asc" as const }, { name: "asc" as const }, { id: "asc" as const }];
   const stockRows = paginated ? await tx.medicine.findMany({
     where: whereClause,
     select: { id: true, threshold: true, batches: { where: stockWhere, select: { quantity: true } } },
     orderBy,
   }) : null;
-  const lowRows = stockRows?.filter(m => m.batches.reduce((sum, b) => sum + b.quantity, 0) <= m.threshold);
-  const matchingRows = lowStockOnly ? lowRows : stockRows;
+  const lowRows = stockRows?.filter(m => m.batches.length && m.batches.reduce((sum, b) => sum + b.quantity, 0) <= m.threshold);
+  const outRows = stockRows?.filter(m => !m.batches.length);
+  const matchingRows = outOfStockOnly ? outRows : lowStockOnly ? lowRows : stockRows;
   const pageIds = matchingRows?.slice((page - 1) * pageSize, page * pageSize).map(m => m.id);
 
   // Fetch medicines with active approved batches
@@ -75,11 +78,8 @@ export async function GET(req: NextRequest) {
     where: pageIds ? { AND: [whereClause, { id: { in: pageIds } }] } : whereClause,
     include: {
       batches: {
-        where: {
-          approvalStatus: "APPROVED",
-          quantity: { gt: 0 },
-        },
-        orderBy: { expiryDate: "asc" }, // FEFO: First Expired, First Out
+        where: stockWhere,
+        orderBy: [{ expiryDate: "asc" }, { createdAt: "asc" }, { id: "asc" }], // FEFO: First Expired, First Out
       },
     },
     orderBy: paginated ? orderBy : [{ itemType: "asc" }, { name: "asc" }],
@@ -89,7 +89,7 @@ export async function GET(req: NextRequest) {
   const results = medicines.map((med) => {
     const totalStock = med.batches.reduce((sum, b) => sum + b.quantity, 0);
     const activeBatch = med.batches[0] || null;
-    const isLowStock = totalStock <= med.threshold;
+    const isLowStock = totalStock > 0 && totalStock <= med.threshold;
 
     // Generic medicine identification (only for medicines, not surgical supplies):
     const isGeneric =
@@ -107,6 +107,7 @@ export async function GET(req: NextRequest) {
       name: med.name,
       genericName: med.genericName,
       category: med.category,
+      formPotencySpec: med.formPotencySpec,
       itemType: med.itemType || "MEDICINE",
       threshold: med.threshold,
       perOff,
@@ -139,7 +140,8 @@ export async function GET(req: NextRequest) {
   });
 
   const lowStockCount = lowRows?.length ?? results.filter((m) => m.isLowStock).length;
-  const filteredResults = lowStockOnly ? results.filter((m) => m.isLowStock) : results;
+  const filteredResults = outOfStockOnly ? results.filter(m => m.totalStock === 0)
+    : lowStockOnly ? results.filter(m => m.isLowStock) : results;
 
   const totalFound = matchingRows?.length ?? filteredResults.length;
   return NextResponse.json({
@@ -156,6 +158,7 @@ export async function GET(req: NextRequest) {
       totalCombined: totalMedicines + totalSurgical,
       categories: ["All", ...allCategories.map((c) => c.category)],
       lowStockCount,
+      outOfStockCount: outRows?.length ?? results.filter(m => m.totalStock === 0).length,
     },
   }, { headers: { "Cache-Control": "private, no-store" } });
   }, { isolationLevel: "RepeatableRead" });

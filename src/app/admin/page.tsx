@@ -58,12 +58,23 @@ const MedicinePurchaseSheetView = dynamic(() => import("@/components/inventory/M
 const AdminMedicineCatalogManagementView = dynamic(() => import("@/components/admin/AdminMedicineCatalogManagementView").then(m => m.AdminMedicineCatalogManagementView), { loading: () => <div className="p-4 text-xs text-slate-500">Loading...</div> });
 const AdminServicesManagementView = dynamic(() => import("@/components/admin/AdminServicesManagementView").then(m => m.AdminServicesManagementView), { loading: () => <div className="p-4 text-xs text-slate-500">Loading...</div> });
 const AdminDoctorManagementView = dynamic(() => import("@/components/admin/AdminDoctorManagementView").then(m => m.AdminDoctorManagementView), { loading: () => <div className="p-4 text-xs text-slate-500">Loading...</div> });
+import { StockNotifications } from "@/components/pharmacy/StockNotifications";
 import { AdminMobileNavDrawer } from "@/components/admin/AdminMobileNavDrawer";
 
 export default function AdminPortal() {
   const [activeTab, setActiveTab] = useState<
     "dashboard" | "users" | "daily" | "approvals" | "inventory" | "reports" | "audit" | "network" | "services" | "doctors"
   >("dashboard");
+
+  const [stockApproval, setStockApproval] = useState<{ id: string; sequence: number }>();
+  const openStockApproval = (id: string) => {
+    setStockApproval(current => ({ id, sequence: (current?.sequence ?? 0) + 1 }));
+    setActiveTab("approvals");
+  };
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("stockApproval");
+    if (id) openStockApproval(id);
+  }, []);
 
   const [adminInventorySubTab, setAdminInventorySubTab] = useState<"catalog" | "purchases">("catalog");
 
@@ -121,7 +132,7 @@ export default function AdminPortal() {
   const [creatingUser, setCreatingUser] = useState(false);
 
   // User Password & Management States
-  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
+  const [showCreatePassword, setShowCreatePassword] = useState(false);
   const [copiedUserId, setCopiedUserId] = useState<string | null>(null);
 
   // Change Password Modal State
@@ -258,6 +269,7 @@ export default function AdminPortal() {
     setNewUserName("");
     setNewUserEmail("");
     setNewUserPassword("");
+    setShowCreatePassword(false);
     setNewUserRole("RECEPTIONIST");
   };
 
@@ -292,25 +304,25 @@ export default function AdminPortal() {
     }
   };
 
-  // Toggle password visibility
-  const togglePasswordVisibility = (userId: string) => {
-    setRevealedPasswords((prev) => ({ ...prev, [userId]: !prev[userId] }));
-  };
-
-  // Copy password to clipboard
-  const handleCopyPassword = (userId: string, pwd?: string) => {
-    if (!pwd) return;
-    navigator.clipboard.writeText(pwd);
-    setCopiedUserId(userId);
-    setTimeout(() => setCopiedUserId(null), 2000);
+  const revokeUserSessions = async (user: any) => {
+    if (!window.confirm(`Sign out all active sessions for ${user.name}?`)) return;
+    try {
+      const res = await fetch("/api/admin/users", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: user.id, revokeSessions: true }),
+      });
+      if (!res.ok) throw new Error("Could not revoke sessions");
+      setNotification(`Active sessions revoked for ${user.name}.`);
+      fetchUsers();
+    } catch { alert("Failed to revoke sessions. Please retry."); }
   };
 
   // Submit Password Change
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!userForPasswordChange) return;
-    if (!newPasswordInput || newPasswordInput.trim().length < 6) {
-      alert("Password must be at least 6 characters long.");
+    if (!newPasswordInput || newPasswordInput.length < 12) {
+      alert("Password must be at least 12 characters long.");
       return;
     }
     setUpdatingPassword(true);
@@ -320,7 +332,7 @@ export default function AdminPortal() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: userForPasswordChange.id,
-          newPassword: newPasswordInput.trim(),
+          newPassword: newPasswordInput,
         }),
       });
       const data = await res.json();
@@ -436,6 +448,7 @@ export default function AdminPortal() {
       <Navbar />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 space-y-4 sm:space-y-6">
+        <div className="flex justify-end"><StockNotifications admin onSelect={openStockApproval} /></div>
         {/* Mobile-Friendly Drawer & Header for Admin Portal */}
         <AdminMobileNavDrawer
           activeTab={activeTab}
@@ -947,8 +960,9 @@ export default function AdminPortal() {
                       <div className="min-w-0 flex-1"><p className="break-words text-sm font-extrabold text-slate-900">{u.name}</p><p className="break-all text-xs text-slate-500">{u.email}</p></div>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs"><span className="rounded-lg bg-purple-100 px-2.5 py-1 font-bold text-purple-800">{u.role}</span><span className="text-slate-500">Created {new Date(u.createdAt).toLocaleDateString()}</span></div>
-                    <div className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 text-xs"><span className="shrink-0 font-semibold text-slate-500">Password</span><span className="min-w-0 flex-1 break-all font-mono">{revealedPasswords[u.id] ? (u.displayPassword || "(Bcrypt Hash)") : "••••••••"}</span><button type="button" aria-label={revealedPasswords[u.id] ? "Hide password" : "View password"} onClick={() => togglePasswordVisibility(u.id)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100">{revealedPasswords[u.id] ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button>{u.displayPassword && <button type="button" aria-label="Copy password" onClick={() => handleCopyPassword(u.id, u.displayPassword)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100">{copiedUserId === u.id ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}</button>}</div>
+                    <div className="rounded-lg bg-white p-2 text-xs text-slate-500">Password is securely hashed. Use Change Password to reset it.</div>
                     <div className="grid grid-cols-2 gap-2"><button type="button" onClick={() => { setUserForPasswordChange(u); setNewPasswordInput(""); setShowNewPassword(false); }} className="min-h-11 rounded-lg border border-amber-200 bg-amber-50 px-2 text-xs font-bold text-amber-800">Change Password</button><button type="button" onClick={() => setSelectedUserForDetails(u)} className="min-h-11 rounded-lg bg-slate-200 px-2 text-xs font-bold text-slate-800">View Profile</button>{u.role === "ADMIN" ? <span className="col-span-2 rounded-lg bg-slate-100 py-2 text-center text-xs font-semibold text-slate-500">Administrator account protected</span> : <button type="button" onClick={() => setUserForDeletion(u)} className="col-span-2 min-h-11 rounded-lg border border-rose-200 bg-rose-50 px-2 text-xs font-bold text-rose-700">Delete User</button>}</div>
+                    <button type="button" onClick={() => revokeUserSessions(u)} className="w-full rounded-lg bg-rose-50 p-2 text-xs font-semibold text-rose-700">Revoke Active Sessions</button>
                   </article>
                 ))}
                 {users.length === 0 && <p className="py-6 text-center text-xs text-slate-500">{loadingUsers ? "Loading user accounts..." : "No users match current filters."}</p>}
@@ -1001,45 +1015,7 @@ export default function AdminPortal() {
                             </span>
                           </td>
 
-                          <td className="px-5 py-3.5">
-                            <div className="flex items-center gap-2">
-                              <div className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-100 rounded-lg border border-slate-200 text-xs font-mono font-medium text-slate-800">
-                                {revealedPasswords[u.id] ? (
-                                  <span className="font-bold text-slate-900 select-all">
-                                    {u.displayPassword || "(Bcrypt Hash)"}
-                                  </span>
-                                ) : (
-                                  <span className="tracking-widest text-slate-500 font-bold">••••••••</span>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => togglePasswordVisibility(u.id)}
-                                  className="p-1 text-slate-400 hover:text-purple-700 rounded transition-colors"
-                                  title={revealedPasswords[u.id] ? "Hide password" : "Check / View Password"}
-                                >
-                                  {revealedPasswords[u.id] ? (
-                                    <EyeOff className="w-3.5 h-3.5 text-purple-600" />
-                                  ) : (
-                                    <Eye className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                                {u.displayPassword && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCopyPassword(u.id, u.displayPassword)}
-                                    className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors"
-                                    title="Copy password to clipboard"
-                                  >
-                                    {copiedUserId === u.id ? (
-                                      <Check className="w-3.5 h-3.5 text-emerald-600" />
-                                    ) : (
-                                      <Copy className="w-3.5 h-3.5" />
-                                    )}
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          </td>
+                          <td className="px-5 py-3.5 text-xs text-slate-500">Secured · Reset only</td>
 
                           <td className="px-5 py-3.5 text-slate-500 font-mono text-[11px]">
                             {new Date(u.createdAt).toLocaleDateString()}
@@ -1062,6 +1038,7 @@ export default function AdminPortal() {
                                 <span>Change Password</span>
                               </button>
 
+                              <button type="button" onClick={() => revokeUserSessions(u)} className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold" title="Revoke all user sessions">Revoke Sessions</button>
                               {/* Delete User - Admin protected */}
                               {u.role === "ADMIN" ? (
                                 <span
@@ -1791,7 +1768,7 @@ export default function AdminPortal() {
 
         {/* TAB 2: APPROVALS & FINANCIAL GOVERNANCE CENTER */}
         {activeTab === "approvals" && (
-          <ApprovalsManagementView onActionComplete={fetchStats} />
+          <ApprovalsManagementView key={stockApproval?.sequence} stockApprovalId={stockApproval?.id} onActionComplete={fetchStats} />
         )}
 
         {/* TAB 3: REPORTS & CSV DATA EXPORT */}
@@ -2402,47 +2379,7 @@ export default function AdminPortal() {
                   </p>
                 </div>
 
-                {/* Password / Credentials Inspection */}
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1 col-span-2">
-                  <span className="text-[10px] font-bold uppercase text-slate-400">Staff Password</span>
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs font-bold text-slate-900">
-                      {revealedPasswords[selectedUserForDetails.id]
-                        ? selectedUserForDetails.displayPassword || "(Encrypted Bcrypt Hash)"
-                        : "••••••••••••"}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => togglePasswordVisibility(selectedUserForDetails.id)}
-                        className="px-2 py-1 text-xs font-semibold bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg flex items-center gap-1 transition-colors"
-                        title={revealedPasswords[selectedUserForDetails.id] ? "Hide password" : "Check password"}
-                      >
-                        {revealedPasswords[selectedUserForDetails.id] ? (
-                          <EyeOff className="w-3.5 h-3.5 text-purple-600" />
-                        ) : (
-                          <Eye className="w-3.5 h-3.5" />
-                        )}
-                        <span>{revealedPasswords[selectedUserForDetails.id] ? "Hide" : "Show"}</span>
-                      </button>
-                      {selectedUserForDetails.displayPassword && (
-                        <button
-                          type="button"
-                          onClick={() => handleCopyPassword(selectedUserForDetails.id, selectedUserForDetails.displayPassword)}
-                          className="px-2 py-1 text-xs font-semibold bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg flex items-center gap-1 transition-colors"
-                          title="Copy password"
-                        >
-                          {copiedUserId === selectedUserForDetails.id ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                          <span>{copiedUserId === selectedUserForDetails.id ? "Copied" : "Copy"}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl col-span-2 text-xs text-slate-600">Password is protected by one-way hashing. Existing passwords cannot be viewed; use Change Password.</div>
               </div>
             </div>
 
@@ -2520,11 +2457,6 @@ export default function AdminPortal() {
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
                 <p className="text-[11px] text-slate-500 font-semibold">User Email Account:</p>
                 <p className="text-xs font-mono font-bold text-slate-800">{userForPasswordChange.email}</p>
-                {userForPasswordChange.displayPassword && (
-                  <p className="text-[11px] text-slate-500 font-semibold mt-1">
-                    Current Password: <span className="font-mono font-bold text-purple-700">{userForPasswordChange.displayPassword}</span>
-                  </p>
-                )}
               </div>
 
               <div>
@@ -2535,7 +2467,7 @@ export default function AdminPortal() {
                   <input
                     type={showNewPassword ? "text" : "password"}
                     required
-                    placeholder="Enter at least 6 characters..."
+                    placeholder="Enter at least 12 characters..."
                     value={newPasswordInput}
                     onChange={(e) => setNewPasswordInput(e.target.value)}
                     className="w-full text-xs font-semibold px-3 py-2 pr-10 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono"
@@ -2549,8 +2481,9 @@ export default function AdminPortal() {
                   </button>
                 </div>
                 <p className="text-[10px] text-slate-500 mt-1">
-                  Minimum 6 characters. The user can immediately log in with this new password.
+                  Minimum 12 characters. A new password replaces the previous credential.
                 </p>
+                <button type="button" className="mt-2 text-xs font-semibold text-amber-700" disabled={!newPasswordInput} onClick={() => navigator.clipboard.writeText(newPasswordInput)}>Copy newly entered password</button>
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
@@ -2739,13 +2672,15 @@ export default function AdminPortal() {
                   Initial Password
                 </label>
                 <input
-                  type="password"
+                  type={showCreatePassword ? "text" : "password"}
                   required
-                  placeholder="Minimum 6 characters"
+                  minLength={12}
+                  placeholder="Minimum 12 characters"
                   value={newUserPassword}
                   onChange={(e) => setNewUserPassword(e.target.value)}
                   className="w-full text-xs font-semibold px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500"
                 />
+                <div className="flex gap-3 mt-2 text-xs"><button type="button" onClick={() => setShowCreatePassword(v => !v)}>{showCreatePassword ? "Hide" : "View"} new password</button><button type="button" onClick={() => navigator.clipboard.writeText(newUserPassword)} disabled={!newUserPassword}>Copy new password</button></div>
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">

@@ -20,8 +20,9 @@ function getBiometricEncryptionKey(): Buffer {
     return crypto.createHash("sha256").update(envKey).digest();
   }
 
-  // Fallback to derive securely from NEXTAUTH_SECRET with a domain separation salt
-  const secret = process.env.NEXTAUTH_SECRET || "Ruqayya-hms-biometric-secret-salt-2026";
+  // Existing deployments may derive the key from NEXTAUTH_SECRET; retain for compatibility.
+  const secret = process.env.NEXTAUTH_SECRET;
+  if (!secret || secret.length < 32) throw new Error("Set BIOMETRIC_ENCRYPTION_KEY or a strong NEXTAUTH_SECRET");
   return crypto.pbkdf2Sync(secret, "biometric-template-encryption-salt", 100000, 32, "sha256");
 }
 

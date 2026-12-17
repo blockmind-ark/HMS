@@ -50,7 +50,7 @@ async function runTests() {
 
   // 1. Authenticate Pharmacist session
   console.log("🔐 1. Authenticating as Pharmacist (pharmacist@hms.local)...");
-  const pharmaCookie = await login("pharmacist@hms.local", "pharma123");
+  const pharmaCookie = await login("pharmacist@hms.local", process.env.HMS_TEST_PHARMACIST_PASSWORD || "");
   const headers = {
     Cookie: pharmaCookie,
     "Content-Type": "application/json",

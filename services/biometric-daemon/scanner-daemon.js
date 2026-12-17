@@ -22,10 +22,10 @@ const ALLOWED_ORIGINS = [
 ].filter(Boolean);
 
 // Read pairing secret from .env if available
-let PAIRING_SECRET = "Ruqayya-scanner-agent-pairing-token-2026";
+let PAIRING_SECRET = process.env.BIOMETRIC_AGENT_TOKEN || "";
 try {
   const envPath = path.resolve(__dirname, "../../.env");
-  if (fs.existsSync(envPath)) {
+  if (!PAIRING_SECRET && fs.existsSync(envPath)) {
     const envContent = fs.readFileSync(envPath, "utf-8");
     const match = envContent.match(/BIOMETRIC_AGENT_TOKEN=["']?([^"'\r\n]+)["']?/);
     if (match && match[1]) {
@@ -33,6 +33,10 @@ try {
     }
   }
 } catch (e) {}
+
+if (!PAIRING_SECRET) {
+  throw new Error("BIOMETRIC_AGENT_TOKEN is required for the scanner daemon");
+}
 
 // Active capture state
 let activeScanProcess = null;

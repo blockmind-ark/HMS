@@ -1,0 +1,28 @@
+# Template only. Do not enable publicly before DNS/TLS and access-policy approval.
+{$HMS_DOMAIN} {
+    encode zstd gzip
+
+    # Caddy must be the trusted internet edge. Do not accept client-supplied
+    # X-Forwarded-For headers from any untrusted upstream proxy.
+    @admin_blocked {
+        path /admin* /api/admin*
+        not remote_ip {$HMS_ADMIN_CIDRS}
+    }
+    respond @admin_blocked "Forbidden" 403
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+        Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' wss:"
+        -Server
+    }
+
+    reverse_proxy app_prod:3000 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

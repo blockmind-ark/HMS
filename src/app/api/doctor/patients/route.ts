@@ -1,12 +1,14 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { doctorPatientAssignment, doctorPatientSelect, doctorPortalJson } from "@/lib/doctor-portal";
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions);
-  if (!session || (session.user.role !== "DOCTOR" && session.user.role !== "ADMIN")) {
-    return NextResponse.json({ error: "Unauthorized access to Doctor Portal" }, { status: 401 });
+  if (!session?.user?.id || (session.user.role !== "DOCTOR" && session.user.role !== "ADMIN")) {
+    return doctorPortalJson({ error: "Unauthorized access to Doctor Portal" }, 401);
   }
 
   const { searchParams } = new URL(req.url);
@@ -15,20 +17,18 @@ export async function GET(req: NextRequest) {
   try {
     let doctorIdFilter: string | undefined = undefined;
     if (session.user.role === "DOCTOR") {
-      const doc = await prisma.doctor.findFirst({
+      const doc = await prisma.doctor.findUnique({
         where: {
-          OR: [
-            { userId: session.user.id },
-            { email: session.user.email },
-          ],
+          isActive: true,
+          userId: session.user.id,
         },
+        select: { id: true },
       });
-      if (doc) {
-        doctorIdFilter = doc.id;
-      }
+      if (!doc) return doctorPortalJson({ error: "No active doctor profile linked to this account" }, 403);
+      doctorIdFilter = doc.id;
     }
 
-    const andConditions: any[] = [];
+    const andConditions: Prisma.PatientWhereInput[] = [];
 
     if (query) {
       andConditions.push({
@@ -36,34 +36,43 @@ export async function GET(req: NextRequest) {
           { name: { contains: query, mode: "insensitive" } },
           { patientUid: { contains: query, mode: "insensitive" } },
           { phone: { contains: query, mode: "insensitive" } },
-          { biometricHash: { contains: query, mode: "insensitive" } },
         ],
       });
     }
 
-    // Strict doctor scoping: if logged in as a DOCTOR, only show patients assigned to them via visits or tokens
+    if (doctorIdFilter) andConditions.push(doctorPatientAssignment(doctorIdFilter));
+
+    const where = { AND: andConditions };
+    const recentVisit = {
+      orderBy: { createdAt: "desc" as const },
+      take: 1,
+      select: { serviceType: true, createdAt: true, diagnosis: true },
+    };
+
     if (doctorIdFilter) {
-      andConditions.push({
-        OR: [
-          { visits: { some: { doctorId: doctorIdFilter } } },
-          { tokenLogs: { some: { doctorId: doctorIdFilter } } },
-        ],
+      const patients = await prisma.patient.findMany({
+        where,
+        orderBy: { updatedAt: "desc" },
+        take: 50,
+        select: {
+          ...doctorPatientSelect,
+          visits: { ...recentVisit, where: { doctorId: doctorIdFilter } },
+          _count: { select: { visits: { where: { doctorId: doctorIdFilter } } } },
+        },
       });
+
+      const formatted = patients.map(({ visits, _count, ...patient }) => ({
+        ...patient,
+        totalVisits: _count.visits,
+        lastVisit: visits[0] ?? null,
+      }));
+      return doctorPortalJson({ success: true, count: formatted.length, patients: formatted });
     }
 
     const patients = await prisma.patient.findMany({
-      where: andConditions.length > 0 ? { AND: andConditions } : {},
+      where,
       include: {
-        visits: {
-          where: doctorIdFilter ? { doctorId: doctorIdFilter } : {},
-          orderBy: { createdAt: "desc" },
-          take: 1,
-          select: {
-            serviceType: true,
-            createdAt: true,
-            diagnosis: true,
-          },
-        },
+        visits: recentVisit,
         _count: {
           select: {
             visits: true,
@@ -83,7 +92,6 @@ export async function GET(req: NextRequest) {
       phone: p.phone,
       age: p.age,
       gender: p.gender,
-      biometricHash: p.biometricHash,
       createdAt: p.createdAt,
       totalVisits: p._count.visits,
       totalSales: p._count.pharmacySales,
@@ -91,14 +99,14 @@ export async function GET(req: NextRequest) {
       lastVisit: p.visits[0] || null,
     }));
 
-    return NextResponse.json({
+    return doctorPortalJson({
       success: true,
       count: formatted.length,
       patients: formatted,
     });
   } catch (error: any) {
     console.error("Doctor patients lookup failed:", error);
-    return NextResponse.json({ error: "Failed to retrieve patients" }, { status: 500 });
+    return doctorPortalJson({ error: "Failed to retrieve patients" }, 500);
   }
 }
 

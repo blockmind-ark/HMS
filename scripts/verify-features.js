@@ -45,7 +45,7 @@ async function runVerification() {
 
   // 1. Admin Verification
   console.log("1. Logging in as Abu Bakar (Admin)...");
-  const adminCookie = await login("admin@hms.local", "admin123");
+  const adminCookie = await login("admin@hms.local", process.env.HMS_TEST_ADMIN_PASSWORD || "");
   console.log("   Admin session obtained.");
 
   // Test GET /api/vendors
@@ -83,7 +83,7 @@ async function runVerification() {
 
   // 2. Receptionist Verification
   console.log("\n5. Logging in as Adnan Ahmed (Receptionist)...");
-  const recepCookie = await login("receptionist@hms.local", "reception123");
+  const recepCookie = await login("receptionist@hms.local", process.env.HMS_TEST_RECEPTIONIST_PASSWORD || "");
   console.log("   Receptionist session obtained.");
 
   // Test GET /api/receptionist/accountability

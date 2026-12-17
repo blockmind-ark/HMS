@@ -32,7 +32,7 @@ export async function GET(req: NextRequest) {
 
     const visits = await prisma.visit.findMany({
       where: visitWhere,
-      include: { patient: true, invoice: true },
+      include: { patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } }, invoice: true },
       orderBy: { createdAt: "desc" },
     });
 
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
     }
   } else if (type === "invoices") {
     const invoices = await prisma.invoice.findMany({
-      include: { patient: true, user: true, visit: true },
+      include: { patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } }, user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } }, visit: true },
       orderBy: { createdAt: "desc" },
     });
 
@@ -62,8 +62,8 @@ export async function GET(req: NextRequest) {
   } else if (type === "sales") {
     const sales = await prisma.pharmacySale.findMany({
       include: {
-        patient: true,
-        user: true,
+        patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } },
+        user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } },
         items: { include: { medicine: true } },
       },
       orderBy: { createdAt: "desc" },
@@ -97,7 +97,7 @@ export async function GET(req: NextRequest) {
     }
   } else if (type === "audit") {
     const logs = await prisma.auditLog.findMany({
-      include: { user: true },
+      include: { user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } } },
       orderBy: { createdAt: "desc" },
     });
 
@@ -121,7 +121,7 @@ export async function GET(req: NextRequest) {
           status: "PAID",
           createdAt: { gte: startOfDay, lte: endOfDay },
         },
-        include: { patient: true, user: true, visit: true },
+        include: { patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } }, user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } }, visit: true },
         orderBy: { createdAt: "desc" },
       }),
       prisma.pharmacySale.findMany({
@@ -129,8 +129,8 @@ export async function GET(req: NextRequest) {
           createdAt: { gte: startOfDay, lte: endOfDay },
         },
         include: {
-          patient: true,
-          user: true,
+          patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } },
+          user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } },
           items: {
             include: { medicine: { include: { batches: true } } },
           },
@@ -154,9 +154,9 @@ export async function GET(req: NextRequest) {
       rxDisc += s.discount;
       for (const it of s.items) {
         const avgCost =
-          it.medicine.batches.length > 0
+          it.unitCost ?? (it.medicine.batches.length > 0
             ? it.medicine.batches[0].purchasePrice
-            : it.unitPrice * 0.6;
+            : it.unitPrice * 0.6);
         rxCOGS += it.quantity * avgCost;
       }
     }
@@ -193,9 +193,9 @@ export async function GET(req: NextRequest) {
       let sCOGS = 0;
       const itDescs = s.items.map((it) => {
         const avgCost =
-          it.medicine.batches.length > 0
+          it.unitCost ?? (it.medicine.batches.length > 0
             ? it.medicine.batches[0].purchasePrice
-            : it.unitPrice * 0.6;
+            : it.unitPrice * 0.6);
         sCOGS += it.quantity * avgCost;
         return `${it.medicine.name} (x${it.quantity})`;
       }).join("; ");

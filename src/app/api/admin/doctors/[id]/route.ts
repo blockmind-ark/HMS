@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -17,7 +17,7 @@ export async function GET(
     }
 
     const doctor = await prisma.doctor.findUnique({
-      where: { id: params.id },
+      where: { id: (await params).id },
       include: {
         user: { select: { id: true, name: true, email: true } },
         attendances: { orderBy: { dateStr: "desc" }, take: 30 },
@@ -42,7 +42,7 @@ export async function GET(
 
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -50,7 +50,7 @@ export async function PATCH(
       return NextResponse.json({ error: "Unauthorized. Admin privileges required." }, { status: 401 });
     }
 
-    const doctorId = params.id;
+    const doctorId = (await params).id;
     const body = await req.json();
 
     const parseResult = DoctorUpdateSchema.safeParse(body);
@@ -110,7 +110,7 @@ export async function PATCH(
 
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -118,7 +118,7 @@ export async function DELETE(
       return NextResponse.json({ error: "Unauthorized. Admin privileges required." }, { status: 401 });
     }
 
-    const doctorId = params.id;
+    const doctorId = (await params).id;
     const existing = await prisma.doctor.findUnique({
       where: { id: doctorId },
     });
@@ -126,9 +126,14 @@ export async function DELETE(
       return NextResponse.json({ error: "Doctor not found" }, { status: 404 });
     }
 
-    await prisma.doctor.delete({
+    const linked = await prisma.doctor.findUnique({
       where: { id: doctorId },
+      select: { _count: { select: { visits: true, tokenLogs: true, attendances: true, payrolls: true, leaves: true } } },
     });
+    if (linked && Object.values(linked._count).some(count => count > 0)) {
+      return NextResponse.json({ error: "Doctor has historical records. Disable this doctor instead of deleting." }, { status: 409 });
+    }
+    await prisma.doctor.delete({ where: { id: doctorId } });
 
     await prisma.auditLog.create({
       data: {

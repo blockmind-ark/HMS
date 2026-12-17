@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { sellableStock } from "@/lib/pharmacy/availability";
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -38,9 +39,11 @@ export async function GET(req: NextRequest) {
     orderBy: { name: "asc" },
   });
 
+  const availability = sellableStock();
   const formatted = medicines.map((med) => {
-    const totalStock = med.batches.reduce((sum, b) => sum + b.quantity, 0);
-    const activeBatch = med.batches[0] || null;
+    const liveBatches = med.batches.filter(batch => batch.quantity > 0 && batch.expiryDate >= availability.expiryDate.gte);
+    const totalStock = liveBatches.reduce((sum, b) => sum + b.quantity, 0);
+    const activeBatch = liveBatches[0] ?? med.batches[0];
     const rawSellingPrice = activeBatch ? activeBatch.sellingPrice : 0;
     const perOff = activeBatch?.perOff ?? med.perOff ?? 0;
     const discountedPrice = perOff > 0 ? Number((rawSellingPrice * (1 - perOff / 100)).toFixed(2)) : rawSellingPrice;
@@ -54,7 +57,8 @@ export async function GET(req: NextRequest) {
       threshold: med.threshold,
       perOff,
       totalStock,
-      isLowStock: totalStock <= med.threshold,
+      isLowStock: totalStock > 0 && totalStock <= med.threshold,
+      adjustmentBatches: med.batches.filter(b => b.quantity > 0).map(b => ({ id: b.id, batchNumber: b.batchNumber, quantity: b.quantity })),
       sellingPrice: rawSellingPrice,
       discountedPrice,
       purchasePrice: activeBatch ? activeBatch.purchasePrice : 0,

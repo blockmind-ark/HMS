@@ -1,0 +1,31 @@
+# Optional HTTPS edge overlay for the existing production compose.
+# Invoke as: docker compose -f docker-compose.prod.yml -f deploy/production/compose.proxy.yml config
+services:
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 0.5
+    environment:
+      HMS_DOMAIN: ${HMS_DOMAIN:?Domain required}
+      HMS_ADMIN_CIDRS: ${HMS_ADMIN_CIDRS:?Admin allowlist required}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/production/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      app_prod:
+        condition: service_healthy
+    networks:
+      - hms_prod_network
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,6 +1,8 @@
 import { withAuth } from "next-auth/middleware";
 import { NextRequest, NextResponse } from "next/server";
 import { checkPortalAccess, getPortalFromPath } from "@/lib/security/ip-restriction";
+import { validateSessionProof } from "@/lib/security/session-revocation";
+import { getToken } from "next-auth/jwt";
 
 const authMiddleware = withAuth(
   function middleware(req) {
@@ -70,8 +72,11 @@ const authMiddleware = withAuth(
   }
 );
 
-export default async function middleware(req: NextRequest, event: any) {
+export default async function proxy(req: NextRequest, event: any) {
   const path = req.nextUrl.pathname;
+  if (process.env.NODE_ENV === "production" && process.env.BIOMETRIC_ENABLED !== "true" && (path.includes("/biometric") || path.startsWith("/biometric/"))) {
+    return NextResponse.json({ error: "Biometric functionality is disabled for this deployment" }, { status: 503 });
+  }
   const portal = getPortalFromPath(path);
 
   // 1. Workstation IP & Domain Authorization Check (runs before auth redirect)
@@ -98,7 +103,20 @@ export default async function middleware(req: NextRequest, event: any) {
     }
   }
 
-  // 2. Authentication & Role-based Routing Check
+  // 2. Check the current database account and credential proof before page routing.
+  // A signed JWT alone is not enough: a password/role reset revokes it immediately.
+  try {
+    const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
+    const active = await validateSessionProof(token?.id, token?.sessionProof);
+    if (!active) {
+      if (path.startsWith("/api/")) return NextResponse.json({ error: "Session expired or revoked" }, { status: 401 });
+      return NextResponse.redirect(new URL("/login", req.url));
+    }
+  } catch {
+    if (path.startsWith("/api/")) return NextResponse.json({ error: "Authentication unavailable" }, { status: 401 });
+    return NextResponse.redirect(new URL("/login", req.url));
+  }
+  // 3. Authentication & Role-based Routing Check
   return (authMiddleware as any)(req, event);
 }
 
@@ -112,5 +130,7 @@ export const config = {
     "/api/receptionist/:path*",
     "/api/pharmacist/:path*",
     "/api/doctor/:path*",
+    "/api/auth/biometric-identify",
+    "/api/biometric/:path*",
   ],
 };

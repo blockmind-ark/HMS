@@ -2,12 +2,17 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const ts = require('typescript');
+const availability = {};
+const availabilitySource = fs.readFileSync('src/lib/pharmacy/availability.ts', 'utf8');
+new Function('exports', ts.transpileModule(availabilitySource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS },
+}).outputText)(availability);
 // Execute actual route handlers with synthetic Prisma responses and mocked auth.
 function route(path, prisma, role, method = 'GET') {
   const source = fs.readFileSync(path, 'utf8');
   const js = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
   const exports = {};
-  const mocks = {'next/server':{NextResponse:{json:(body,opts)=>({body,status:opts?.status??200})}},'next-auth':{getServerSession:async()=>({user:{role}})},'@/lib/auth':{authOptions:{}},'@/lib/prisma':{prisma},'@/lib/audit':{recordAuditLog:async()=>{}},'@/lib/validations/returns':{CreateMedicineReturnSchema:{safeParse:data=>({success:true,data})}}};
+  const mocks = {'next/server':{NextResponse:{json:(body,opts)=>({body,status:opts?.status??200})}},'next-auth':{getServerSession:async()=>({user:{role}})},'@/lib/auth':{authOptions:{}},'@/lib/prisma':{prisma},'@/lib/audit':{recordAuditLog:async()=>{}},'@/lib/pharmacy/availability':availability,'@/lib/validations/returns':{CreateMedicineReturnSchema:{safeParse:data=>({success:true,data})}}};
   new Function('require','exports',js)(name=>{assert.ok(name in mocks,name);return mocks[name]},exports);
   return exports[method];
 }
@@ -55,20 +60,22 @@ test('catalogue pagination preserves legacy results, summaries and low-stock fil
 });
 test('checkout rejects concurrent stock loss before creating a sale',async()=>{
   let created=false;
-  const prisma={pharmacySale:{count:async()=>0,findUnique:async()=>null},$transaction:async fn=>fn({$queryRaw:async()=>[],stockBatch:{findUnique:async()=>({quantity:5,medicineId:"m",approvalStatus:"APPROVED"}),updateMany:async q=>{assert.deepEqual(q.where,{id:'batch',medicineId:'m',approvalStatus:'APPROVED',quantity:{gte:4}});return {count:0}}},pharmacySale:{count:async()=>0,findUnique:async()=>null,create:async()=>{created=true}}})};
+  const prisma={pharmacySale:{count:async()=>0,findUnique:async()=>null},$transaction:async fn=>fn({$queryRaw:async()=>[],stockBatch:{findUnique:async()=>({id:"batch",quantity:5,medicineId:"m",approvalStatus:"APPROVED",expiryDate:new Date("2099-01-01"),purchasePrice:6,sellingPrice:10,perOff:0,medicine:{name:"Synthetic",genericName:"Synthetic",itemType:"MEDICINE",perOff:0}}),updateMany:async q=>{assert.deepEqual(q.where,{id:'batch',medicineId:'m',...availability.sellableStock(),sellingPrice:10,perOff:0,quantity:{gte:4}});return {count:0}}},pharmacySale:{count:async()=>0,findUnique:async()=>null,create:async()=>{created=true}}})};
   const post=route('src/app/api/pharmacist/pos/checkout/route.ts',prisma,'PHARMACIST','POST');
   const result=await post({json:async()=>({items:[{batchId:'batch',medicineId:'m',medicineName:'Synthetic',quantity:4,unitPrice:10}]})});
-  assert.equal(result.status,500);
-  assert.match(result.body.error,/stock changed/);
+  assert.equal(result.status,409);
+  assert.match(result.body.error,/Inventory or pricing changed/);
   assert.equal(created,false);
 });
 test('checkout retains existing price and discount calculations on successful deduction',async()=>{
-  const prisma={pharmacySale:{count:async()=>0,findUnique:async()=>null},$transaction:async fn=>fn({$queryRaw:async()=>[],stockBatch:{findUnique:async()=>({quantity:5,medicineId:"m",approvalStatus:"APPROVED"}),updateMany:async()=>({count:1})},pharmacySale:{count:async()=>0,findUnique:async()=>null,create:async q=>({...q.data,items:q.data.items.create})}})};
+  const prisma={pharmacySale:{count:async()=>0,findUnique:async()=>null},$transaction:async fn=>fn({$queryRaw:async()=>[],stockBatch:{findUnique:async()=>({id:"batch",quantity:5,medicineId:"m",approvalStatus:"APPROVED",expiryDate:new Date("2099-01-01"),purchasePrice:6,sellingPrice:10,perOff:0,medicine:{name:"Synthetic",genericName:"Synthetic",itemType:"MEDICINE",perOff:0}}),updateMany:async()=>({count:1})},pharmacySale:{count:async()=>0,findUnique:async()=>null,create:async q=>({...q.data,items:q.data.items.create})}})};
   const post=route('src/app/api/pharmacist/pos/checkout/route.ts',prisma,'PHARMACIST','POST');
-  const result=await post({json:async()=>({discount:3,items:[{batchId:'batch',medicineId:'m',medicineName:'Synthetic',quantity:2,unitPrice:10}]})});
+  const result=await post({json:async()=>({discount:1,items:[{batchId:'batch',medicineId:'m',medicineName:'Synthetic',quantity:2,unitPrice:10}]})});
   assert.equal(result.status,200);
-  assert.equal(result.body.sale.totalAmount,17);
+  assert.equal(result.body.sale.totalAmount,19);
   assert.equal(result.body.sale.items[0].totalPrice,20);
+  assert.equal(result.body.sale.items[0].unitCost,6);
+  assert.equal(result.body.sale.items[0].stockBatchId,"batch");
 });
 test('invalid checkout quantities and prices rejected before database access',async()=>{
   const post=route('src/app/api/pharmacist/pos/checkout/route.ts',{},'PHARMACIST','POST');
@@ -80,11 +87,12 @@ test('checkout locks numbering before reads and rejects mismatched batch',async(
   const prisma={$transaction:async fn=>fn({$queryRaw:async()=>{locked=true},pharmacySale:{count:async()=>{assert.ok(locked);return 0},findUnique:async()=>null},stockBatch:{findUnique:async()=>({medicineId:'other',approvalStatus:'APPROVED',quantity:10})}})};
   const post=route('src/app/api/pharmacist/pos/checkout/route.ts',prisma,'PHARMACIST','POST');
   const result=await post({json:async()=>({items:[{batchId:'b',medicineId:'m',quantity:1,unitPrice:10}]})});
-  assert.match(result.body.error,/Invalid or unapproved/);
+  assert.equal(result.status,409);
+  assert.match(result.body.error,/Inventory or pricing changed/);
 });
 test('return rejects combined duplicate lines exceeding sold quantity under lock',async()=>{
   let locked=false;
-  const prisma={$transaction:async fn=>fn({$queryRaw:async()=>{locked=true},pharmacySale:{findUnique:async()=>{assert.ok(locked);return {items:[{medicineId:'m',quantity:5}],returns:[{status:'PENDING_CLOSING',items:[{medicineId:'m',quantityReturned:1}]}]}}}})};
+  const prisma={$transaction:async fn=>fn({$queryRaw:async()=>{locked=true},pharmacySale:{findUnique:async()=>{assert.ok(locked);return {items:[{medicineId:'m',quantity:5,unitPrice:10}],returns:[{status:'PENDING_CLOSING',items:[{medicineId:'m',quantityReturned:1}]}]}}}})};
   const post=route('src/app/api/pharmacy/returns/route.ts',prisma,'PHARMACIST','POST');
   const result=await post({json:async()=>({saleId:'s',reason:'Synthetic',items:[{medicineId:'m',quantityReturned:3,unitPrice:10},{medicineId:'m',quantityReturned:2,unitPrice:10}]})});
   assert.equal(result.status,400);

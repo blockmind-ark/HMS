@@ -6,15 +6,15 @@ import { recordAuditLog } from "@/lib/audit";
 
 export async function GET(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getServerSession(authOptions);
-  if (!session) {
+  if (!session || !["ADMIN","PHARMACIST"].includes(session.user.role)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const vendor = await prisma.vendor.findUnique({
-    where: { id: params.id },
+    where: { id: (await params).id },
     include: {
       purchaseOrders: {
         include: { items: true },
@@ -39,7 +39,7 @@ export async function GET(
 
 export async function PUT(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getServerSession(authOptions);
   if (!session || session.user.role !== "ADMIN") {
@@ -51,7 +51,7 @@ export async function PUT(
     const { name, contactPerson, phone, email, address } = body;
 
     const vendor = await prisma.vendor.update({
-      where: { id: params.id },
+      where: { id: (await params).id },
       data: {
         name: name ? String(name).trim() : undefined,
         contactPerson: contactPerson !== undefined ? String(contactPerson).trim() : undefined,

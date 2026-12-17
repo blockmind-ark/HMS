@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { sellableStock } from "@/lib/pharmacy/availability";
 import { recordAuditLog } from "@/lib/audit";
 
 export async function POST(req: NextRequest) {
@@ -27,6 +28,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid checkout quantity, price or discount" }, { status: 400 });
     }
 
+    if (new Set(items.map((it: any) => it.batchId)).size !== items.length) {
+      return NextResponse.json({ error: "Duplicate stock batch in cart" }, { status: 400 });
+    }
     // Verify patient if ID provided
     let patient = null;
     if (patientId) {
@@ -42,7 +46,10 @@ export async function POST(req: NextRequest) {
       rawSubtotal += item.quantity * item.unitPrice;
     }
     if (!Number.isFinite(rawSubtotal)) return NextResponse.json({ error: "Invalid checkout total" }, { status: 400 });
-    const finalTotal = Math.max(0, rawSubtotal - Number(discount));
+    if (Number(discount) > rawSubtotal) {
+      return NextResponse.json({ error: "Discount cannot exceed subtotal" }, { status: 400 });
+    }
+    const finalTotal = rawSubtotal - Number(discount);
 
     // Execute atomic transaction: deduct stock batches and record sale
     const saleResult = await prisma.$transaction(async (tx) => {
@@ -61,19 +68,37 @@ export async function POST(req: NextRequest) {
     }
 
 
+      // Server-owned product pricing: reject modified client cart totals or discounts.
+      let allowedGenericDiscount = 0;
+      const availability = sellableStock();
+      const batchCosts = new Map<string, number>();
       // 1. Deduct stock from batches & inventory tables
       for (const item of items) {
         const batch = await tx.stockBatch.findUnique({
           where: { id: item.batchId },
+          include: { medicine: true },
         });
 
         if (!batch) {
           throw new Error(`Stock batch for ${item.medicineName} not found`);
         }
 
-        if (batch.medicineId !== item.medicineId || batch.approvalStatus !== "APPROVED") {
+        if (batch.medicineId !== item.medicineId || batch.approvalStatus !== "APPROVED" || batch.expiryDate < availability.expiryDate.gte) {
           throw new Error("Invalid or unapproved stock batch");
         }
+        batchCosts.set(batch.id, batch.purchasePrice);
+        const perOff = batch.perOff ?? batch.medicine.perOff ?? 0;
+        const expectedPrice = perOff > 0 ? Number((batch.sellingPrice * (1 - perOff / 100)).toFixed(2)) : batch.sellingPrice;
+        if (!Number.isFinite(expectedPrice) || expectedPrice < 0 || Math.abs(expectedPrice - item.unitPrice) > 0.011 ||
+            (item.itemType || "MEDICINE") !== batch.medicine.itemType) {
+          throw new Error("Cart prices changed since loading inventory");
+        }
+        const m = batch.medicine;
+        const isGeneric = m.itemType === "MEDICINE" &&
+          (m.name.toLowerCase().includes(m.genericName.toLowerCase()) ||
+           m.genericName.toLowerCase().includes(m.name.toLowerCase()) ||
+           m.name.toLowerCase().split(" ")[0] === m.genericName.toLowerCase().split(" ")[0]);
+        if (isGeneric) allowedGenericDiscount += item.quantity * expectedPrice * 0.05;
         if (batch.quantity < item.quantity) {
           throw new Error(
             `Insufficient stock for ${item.medicineName} (Available: ${batch.quantity}, Requested: ${item.quantity})`
@@ -82,7 +107,7 @@ export async function POST(req: NextRequest) {
 
         // Deduct from active batch
         const deducted = await tx.stockBatch.updateMany({
-          where: { id: item.batchId, medicineId: item.medicineId, approvalStatus: "APPROVED", quantity: { gte: item.quantity } },
+          where: { id: item.batchId, medicineId: item.medicineId, ...availability, sellingPrice: batch.sellingPrice, perOff: batch.perOff, quantity: { gte: item.quantity } },
           data: { quantity: { decrement: item.quantity } },
         });
         if (deducted.count !== 1) {
@@ -90,6 +115,9 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      if (Number(discount) > Number(allowedGenericDiscount.toFixed(2)) + 0.011) {
+        throw new Error("Discount exceeds permitted generic-medicine discount");
+      }
       // 2. Create PharmacySale
       const newSale = await tx.pharmacySale.create({
         data: {
@@ -101,6 +129,8 @@ export async function POST(req: NextRequest) {
           items: {
             create: items.map((it: any) => ({
               medicineId: it.medicineId,
+              stockBatchId: it.batchId,
+              unitCost: batchCosts.get(it.batchId),
               itemType: it.itemType || "MEDICINE",
               quantity: it.quantity,
               unitPrice: it.unitPrice,
@@ -110,8 +140,8 @@ export async function POST(req: NextRequest) {
         },
         include: {
           items: { include: { medicine: true } },
-          patient: true,
-          user: true,
+          patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } },
+          user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } },
         },
       });
 
@@ -138,10 +168,10 @@ export async function POST(req: NextRequest) {
       sale: saleResult,
     });
   } catch (error: any) {
-    console.error("POS Checkout failed:", error);
-    return NextResponse.json(
-      { error: error?.message || "Failed to process pharmacy checkout" },
-      { status: 500 }
-    );
-  }
-}
+    const stockConflict = /Insufficient stock|Invalid or unapproved stock batch|stock changed during checkout|Stock batch .* not found|Cart prices changed|Discount exceeds permitted/.test(String(error?.message || ""));
+    if (stockConflict) {
+      return NextResponse.json({ error: "Inventory or pricing changed. Refresh cart and try again." }, { status: 409 });
+    }
+    console.error("POS Checkout failed:", error?.code || "unknown error");
+    return NextResponse.json({ error: "Failed to process pharmacy checkout" }, { status: 500 });
+  }}

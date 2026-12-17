@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
-import { recordAuditLog } from "@/lib/audit";
+import { submitStockIntakeCsv } from "@/lib/pharmacy/stock-intake";
+import { stockError } from "@/lib/pharmacy/intake-response";
+import { pharmacyDate } from "@/lib/pharmacy/availability";
 import { parseCSV, detectHeaders } from "@/lib/csv-parser";
 import { resolveMedicineCategory } from "@/lib/medicine-category";
 
@@ -239,9 +240,7 @@ export async function POST(req: NextRequest) {
           );
         }
       } else {
-        parsedPurchase = !isNaN(parsedSelling)
-          ? Number((parsedSelling * 0.8).toFixed(2))
-          : 0;
+        rowErrors.push("Purchase price is required.");
       }
 
       // Validate Alert Threshold (optional integer)
@@ -272,11 +271,12 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Validate Expiry Date (optional date format)
-      let parsedExpiry = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
+      // Physical receiving requires the actual batch and expiry date.
+      let parsedExpiry = new Date(NaN);
+      if (!rawExpiry) rowErrors.push("Expiry date is required.");
       if (rawExpiry) {
         const expDate = new Date(rawExpiry);
-        if (isNaN(expDate.getTime())) {
+        if (isNaN(expDate.getTime()) || (/^\d{4}-\d{2}-\d{2}$/.test(rawExpiry) && expDate.toISOString().slice(0, 10) !== rawExpiry)) {
           rowErrors.push(
             `Expiry Date must be a valid date format (e.g. YYYY-MM-DD or DD-Mon-YYYY), received '${rawExpiry}'.`
           );
@@ -291,7 +291,7 @@ export async function POST(req: NextRequest) {
         rawCredit.toLowerCase() === "true" ||
         rawCredit.toLowerCase() === "yes";
 
-      // Note: POLICY 5: NO DUPLICATE RESTRICTIONS - Duplicates are allowed and not blocked.
+      if (!rawBatchNo) rowErrors.push("Batch number is required.");
 
       if (rowErrors.length > 0) {
         validationErrors.push({
@@ -316,7 +316,7 @@ export async function POST(req: NextRequest) {
           purchasePrice: parsedPurchase,
           threshold: parsedThreshold,
           perOff: parsedPerOff,
-          batchNo: rawBatchNo.toUpperCase() || `BATCH-${Date.now().toString().slice(-6)}`,
+          batchNo: rawBatchNo.toUpperCase(),
           expiryDate: parsedExpiry,
           isCredit,
         });
@@ -339,111 +339,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 5. IMPORT EXECUTION (All checks passed; duplicate entries are fully permitted)
-    let importedCount = 0;
-
-    // Get max S.No for MedicineInventory auto-indexing
-    const lastInventoryItem = await prisma.medicineInventory.findFirst({
-      orderBy: { sNo: "desc" },
-      select: { sNo: true },
-    });
-    let currentSNo = (lastInventoryItem?.sNo || 0) + 1;
-
-    for (const item of validatedItems) {
-      // 5a. Find or create Medicine catalog entry
-      const existingMed = await prisma.medicine.findFirst({
-        where: { name: { equals: item.name, mode: "insensitive" } },
-      });
-
-      let medId: string;
-      if (existingMed) {
-        medId = existingMed.id;
-        await prisma.medicine.update({
-          where: { id: medId },
-          data: {
-            genericName: item.specification,
-            category: item.category,
-            threshold: item.threshold,
-            perOff: item.perOff,
-          },
-        });
-      } else {
-        const createdMed = await prisma.medicine.create({
-          data: {
-            name: item.name,
-            genericName: item.specification,
-            category: item.category,
-            itemType: "MEDICINE",
-            threshold: item.threshold,
-            perOff: item.perOff,
-          },
-        });
-        medId = createdMed.id;
-      }
-
-      // 5b. Create StockBatch (duplicates permitted freely)
-      const mfgDate = new Date(item.expiryDate);
-      mfgDate.setFullYear(mfgDate.getFullYear() - 2);
-
-      await prisma.stockBatch.create({
-        data: {
-          medicineId: medId,
-          batchNumber: item.batchNo,
-          quantity: item.quantity,
-          purchasePrice: item.purchasePrice,
-          sellingPrice: item.sellingPrice,
-          perOff: item.perOff,
-          mfgDate,
-          expiryDate: item.expiryDate,
-          approvalStatus: "APPROVED",
-        },
-      });
-
-      // 5c. Insert MedicineInventory entry (duplicates permitted freely with sequential S.No)
-      const totalCost = Number((item.quantity * item.purchasePrice).toFixed(2));
-      const totalValue = Number((item.quantity * item.sellingPrice).toFixed(2));
-
-      await prisma.medicineInventory.create({
-        data: {
-          sNo: currentSNo++,
-          itemName: item.name,
-          formPotencySpec: item.specification,
-          pkgPacks: 1,
-          nosPerPack: item.quantity || 1,
-          totalCost,
-          perUnitCost: item.purchasePrice,
-          perPackCost: item.purchasePrice,
-          totalValue,
-          perUnitSelling: item.sellingPrice,
-          qtyPurchased: item.quantity,
-          batchNo: item.batchNo,
-          expiryDate: item.expiryDate,
-          isCredit: item.isCredit,
-          threshold: item.threshold,
-          perOff: item.perOff,
-        },
-      });
-
-      importedCount++;
-    }
-
-    // Record Audit Log
-    await recordAuditLog({
-      userId: session.user.id,
-      action: "MEDICINE_CSV_IMPORT",
-      details: `${session.user.name} (${session.user.role}) validated and imported ${importedCount} medicine records from CSV file '${fileName}' under the strict validation & duplicate-tolerant policy.`,
-    });
-
-    return NextResponse.json({
-      success: true,
-      count: importedCount,
-      message: `Successfully validated and imported ${importedCount} medicine record(s) into inventory and POS catalog.`,
-    });
-  } catch (error: any) {
-    console.error("CSV import error:", error);
-    return NextResponse.json(
-      { error: error?.message || "Failed to process and import CSV file." },
-      { status: 500 }
-    );
+    // 5. Submit every validated row as an intake request in one transaction.
+    const purchaseDate = pharmacyDate();
+    const count = await submitStockIntakeCsv(session.user, validatedItems.map(item => ({
+      rowNumber: item.rowNumber,
+      body: {
+        itemName: item.name, genericName: item.specification, category: item.category, itemType: "MEDICINE",
+        formPotencySpec: item.specification, batchNo: item.batchNo, expiryDate: item.expiryDate.toISOString().slice(0, 10),
+        purchaseDate, pkgPacks: item.quantity, nosPerPack: 1, perPackCost: item.purchasePrice,
+        perUnitSelling: item.sellingPrice, threshold: item.threshold, perOff: item.perOff, isCredit: item.isCredit,
+      },
+    })));
+    return NextResponse.json({ success: true, count, message: `${count} medicine purchase row(s) are in the intake workflow.` });
+  } catch (error) {
+    return stockError(error);
   }
 }

@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 
 export const metadata: Metadata = {
+  manifest: "/admin-manifest.json",
   title: "Admin Portal | Ruqayya Medical Center",
   description: "Executive and administrative operations portal for Ruqayya Medical Center",
 };

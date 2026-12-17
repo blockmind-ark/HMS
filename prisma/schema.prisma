@@ -67,14 +67,17 @@ model User {
   name      String
   email     String   @unique
   password  String
-  displayPassword String?
   role      Role     @default(RECEPTIONIST)
   biometricHash String?
+  loginRateLimit LoginRateLimit?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   
   auditLogs                 AuditLog[]
   approvalRequests          ApprovalRequest[]
+  stockDecisions            ApprovalRequest[] @relation("StockDecisions")
+  stockIntakeRevisions      StockIntakeRevision[]
+  stockNotifications        StockNotification[]
   invoices                  Invoice[]
   sales                     PharmacySale[]
   biometricEnrollments      UserBiometricEnrollment[]
@@ -88,6 +91,13 @@ model User {
   doctor                    Doctor?
   processedReturns          MedicineReturn[]         @relation("UserMedicineReturns")
   approvedReturns           MedicineReturn[]         @relation("ApprovedMedicineReturns")
+}
+
+model LoginRateLimit {
+  userId    String   @id
+  failures  Int
+  expiresAt DateTime @db.Timestamptz(3)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model Patient {
@@ -168,6 +178,10 @@ model Medicine {
   perOff      Float              @default(0) // Percentage off / discount rate (0 to 100)
   createdAt   DateTime           @default(now())
 
+  formPotencySpec String?
+  intakeIdentity  String? @unique
+  purchases       MedicineInventory[]
+
   batches     StockBatch[]
   saleItems   PharmacySaleItem[]
   returnItems MedicineReturnItem[]
@@ -186,10 +200,15 @@ model StockBatch {
   purchasePrice  Float
   sellingPrice   Float
   perOff         Float          @default(0) // Batch specific percentage off
-  mfgDate        DateTime
+  mfgDate        DateTime?
   expiryDate     DateTime
   approvalStatus ApprovalStatus @default(PENDING)
   createdAt      DateTime       @default(now())
+  purchases      MedicineInventory[]
+  saleItems      PharmacySaleItem[]
+
+  @@index([medicineId, approvalStatus, expiryDate])
+  @@index([medicineId, batchNumber])
 }
 
 model PharmacySale {
@@ -217,6 +236,11 @@ model PharmacySaleItem {
   quantity   Int
   unitPrice  Float
   totalPrice Float
+  stockBatchId String?
+  stockBatch StockBatch? @relation(fields: [stockBatchId], references: [id], onDelete: Restrict)
+  unitCost Float?
+
+  @@index([stockBatchId])
 }
 
 model ApprovalRequest {
@@ -227,8 +251,50 @@ model ApprovalRequest {
   requestedBy   User           @relation(fields: [requestedById], references: [id])
   status        ApprovalStatus @default(PENDING)
   comment       String?
+  decidedById   String?
+  decidedBy     User?          @relation("StockDecisions", fields: [decidedById], references: [id], onDelete: Restrict)
+  decidedAt     DateTime?
+  receiving     Json?
+  revision      Int            @default(0)
+  purchase      MedicineInventory?
+  notifications StockNotification[]
+  stockRevisions StockIntakeRevision[]
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
+
+  @@index([type, status])
+}
+
+model StockIntakeRevision {
+  id           String          @id @default(cuid())
+  approvalId   String
+  approval     ApprovalRequest @relation(fields: [approvalId], references: [id], onDelete: Restrict)
+  revision     Int
+  action       String
+  actorId      String
+  actor        User            @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  reason       String?
+  before       Json?
+  after        Json
+  inputHash    String?
+  createdAt    DateTime        @default(now())
+
+  @@unique([approvalId, revision])
+}
+
+model StockNotification {
+  id           String          @id @default(cuid())
+  recipientId  String
+  recipient    User            @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  approvalId   String
+  approval     ApprovalRequest @relation(fields: [approvalId], references: [id], onDelete: Restrict)
+  kind         String
+  message      String
+  createdAt    DateTime        @default(now())
+  readAt       DateTime?
+
+  @@unique([recipientId, approvalId, kind])
+  @@index([recipientId, readAt, createdAt])
 }
 
 model AuditLog {
@@ -449,6 +515,24 @@ model MedicineInventory {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
+  medicineId      String?
+  medicine        Medicine?        @relation(fields: [medicineId], references: [id], onDelete: Restrict)
+  stockBatchId    String?
+  stockBatch      StockBatch?      @relation(fields: [stockBatchId], references: [id], onDelete: Restrict)
+  approvalId      String?          @unique
+  approval        ApprovalRequest? @relation(fields: [approvalId], references: [id], onDelete: Restrict)
+  correctedFromId String?          @unique
+  correctedFrom   MedicineInventory? @relation("PurchaseCorrection", fields: [correctedFromId], references: [id], onDelete: Restrict)
+  correctedBy     MedicineInventory? @relation("PurchaseCorrection")
+  intakeKey       String?          @unique
+  intakePayloadHash String?
+  source          String?
+  supplierName    String?
+  purchaseDate    DateTime?
+  mfgDate         DateTime?
+
+  @@index([medicineId, batchNo])
+  @@index([stockBatchId])
   @@index([itemName])
   @@index([batchNo])
   @@index([sNo])

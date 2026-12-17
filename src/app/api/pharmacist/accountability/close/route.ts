@@ -146,6 +146,9 @@ export async function POST(req: NextRequest) {
     });
 
     let closing;
+    if (existingClosing?.status === ShiftStatus.APPROVED) {
+      return NextResponse.json({ error: "Approved daily closings are final and cannot be resubmitted." }, { status: 409 });
+    }
     if (existingClosing) {
       closing = await prisma.shiftClosing.update({
         where: { id: existingClosing.id },

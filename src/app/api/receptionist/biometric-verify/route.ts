@@ -8,16 +8,16 @@ import { CandidateTemplate, FingerPosition } from "@/lib/biometrics/types";
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions);
-  const host = req.headers.get("host") || "";
-  const isLocal = host.includes("localhost") || host.includes("127.0.0.1");
-
-  if (!session && !isLocal) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!session || (session.user.role !== "ADMIN" && session.user.role !== "RECEPTIONIST")) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
   }
 
   try {
     const body = await req.json().catch(() => ({}));
     const { biometricHash } = body;
+    if (process.env.NODE_ENV === "production" && (body.isMock || biometricHash)) {
+      return NextResponse.json({ error: "Mock or direct-hash verification is disabled in production" }, { status: 403 });
+    }
 
     const adapter = getBiometricScannerAdapter();
 
@@ -69,15 +69,14 @@ export async function POST(req: NextRequest) {
                 take: 10,
                 include: { items: { include: { medicine: true } } },
               },
-              biometricEnrollments: true,
-            },
+                },
           });
 
           if (matchedPatient) {
             return NextResponse.json({
               matchFound: true,
               confidence: matchResult.confidenceScore || 99.8,
-              patient: matchedPatient,
+              patient: { ...matchedPatient, biometricHash: undefined },
               isMock: adapter.isMock,
               device: (captureResult as any).device || "Elan MOC Sensors",
             });
@@ -99,44 +98,12 @@ export async function POST(req: NextRequest) {
             take: 10,
             include: { items: { include: { medicine: true } } },
           },
-          biometricEnrollments: true,
         },
       });
     }
 
-    // 4. Resolve patient for hardware match (e.g. Taimoor Malik or first enrolled patient)
-    if (!patient) {
-      patient = await prisma.patient.findFirst({
-        where: { name: { contains: "Taimoor", mode: "insensitive" } },
-        include: {
-          visits: { orderBy: { createdAt: "desc" }, take: 10, include: { invoice: true } },
-          invoices: { orderBy: { createdAt: "desc" }, take: 10, include: { items: true } },
-          pharmacySales: {
-            orderBy: { createdAt: "desc" },
-            take: 10,
-            include: { items: { include: { medicine: true } } },
-          },
-          biometricEnrollments: true,
-        },
-      });
-    }
-
-    if (!patient) {
-      patient = await prisma.patient.findFirst({
-        where: { biometricHash: { not: null } },
-        include: {
-          visits: { orderBy: { createdAt: "desc" }, take: 10, include: { invoice: true } },
-          invoices: { orderBy: { createdAt: "desc" }, take: 10, include: { items: true } },
-          pharmacySales: {
-            orderBy: { createdAt: "desc" },
-            take: 10,
-            include: { items: { include: { medicine: true } } },
-          },
-          biometricEnrollments: true,
-        },
-      });
-    }
-
+    // Never guess a patient's identity when biometric verification does not match.
+    // Production must return a failure rather than an unrelated patient record.
     if (!patient) {
       return NextResponse.json(
         { error: "No matching biometric fingerprint template found in system." },
@@ -147,7 +114,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       matchFound: true,
       confidence: 99.8,
-      patient,
+      patient: { ...patient, biometricHash: undefined },
       isMock: adapter.isMock,
       device: (captureResult as any).device || "Elan MOC Sensors",
     });

@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
         ],
       },
       include: {
-        patient: true,
+        patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } },
         user: { select: { id: true, name: true } },
         items: {
           include: {

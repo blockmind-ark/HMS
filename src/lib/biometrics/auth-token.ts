@@ -1,6 +1,10 @@
 import crypto from "crypto";
 
-const SECRET = process.env.NEXTAUTH_SECRET || "hospital-management-system-super-secret-key-2026";
+const getSecret = (): string => {
+  const secret = process.env.NEXTAUTH_SECRET;
+  if (!secret || secret.length < 32) throw new Error("NEXTAUTH_SECRET must contain at least 32 characters");
+  return secret;
+};
 
 /**
  * Creates a short-lived, tamper-proof HMAC-SHA256 biometric login token (valid for 60 seconds)
@@ -8,7 +12,7 @@ const SECRET = process.env.NEXTAUTH_SECRET || "hospital-management-system-super-
 export function createBiometricLoginToken(userId: string): string {
   const timestamp = Date.now().toString();
   const signature = crypto
-    .createHmac("sha256", SECRET)
+    .createHmac("sha256", getSecret())
     .update(`${userId}:${timestamp}`)
     .digest("hex");
   return `${userId}:${timestamp}:${signature}`;
@@ -28,7 +32,7 @@ export function verifyBiometricLoginToken(token: string): { valid: boolean; user
     }
 
     const expectedSig = crypto
-      .createHmac("sha256", SECRET)
+      .createHmac("sha256", getSecret())
       .update(`${userId}:${timestampStr}`)
       .digest("hex");
 

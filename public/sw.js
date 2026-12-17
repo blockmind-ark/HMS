@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "rmc-hms-offline-";
-const CACHE_NAME = CACHE_PREFIX + "v1";
+const CACHE_NAME = CACHE_PREFIX + "v2";
 const OFFLINE_URL = "/offline.html";
 const LEGACY_ADMIN_CACHE = "rmc-admin-v1";
 
@@ -43,7 +43,7 @@ self.addEventListener("fetch", (event) => {
   ) return;
 
   // Leave authenticated responses to the network. Only the public offline screen is cached.
-  event.respondWith(fetch(request).catch(async () => {
+  event.respondWith(fetch(request, { cache: "no-store" }).catch(async () => {
     const offline = await caches.match(OFFLINE_URL, { cacheName: CACHE_NAME });
     return offline ?? new Response("HMS is offline. Reconnect and try again.", {
       status: 503,

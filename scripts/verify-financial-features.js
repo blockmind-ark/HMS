@@ -45,9 +45,9 @@ async function verifyFeatures() {
 
   // 1. Authenticate as Receptionist & Admin & Pharmacist
   console.log("1. Authenticating test sessions...");
-  const recepCookie = await login("receptionist@hms.local", "reception123");
-  const adminCookie = await login("admin@hms.local", "admin123");
-  const pharmaCookie = await login("pharmacist@hms.local", "pharma123");
+  const recepCookie = await login("receptionist@hms.local", process.env.HMS_TEST_RECEPTIONIST_PASSWORD || "");
+  const adminCookie = await login("admin@hms.local", process.env.HMS_TEST_ADMIN_PASSWORD || "");
+  const pharmaCookie = await login("pharmacist@hms.local", process.env.HMS_TEST_PHARMACIST_PASSWORD || "");
   console.log("   Receptionist, Admin, and Pharmacist sessions active.\n");
 
   // =========================================================================

@@ -5,6 +5,9 @@ import { prisma } from "@/lib/prisma";
 import { verifyClientData } from "@/lib/webauthn";
 
 export async function POST(req: NextRequest) {
+  if (process.env.NODE_ENV === "production") {
+    return NextResponse.json({ error: "Legacy WebAuthn requires compliant assertion verification before production use" }, { status: 503 });
+  }
   try {
     const session = await getServerSession(authOptions);
     const body = await req.json();
@@ -49,13 +52,13 @@ export async function POST(req: NextRequest) {
             },
             invoices: {
               orderBy: { createdAt: "desc" },
-              include: { items: true, user: true },
+              include: { items: true, user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } } },
             },
             pharmacySales: {
               orderBy: { createdAt: "desc" },
               include: {
                 items: { include: { medicine: true } },
-                user: true,
+                user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } },
               },
             },
           },

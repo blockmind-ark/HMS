@@ -21,9 +21,6 @@ export async function GET(req: NextRequest) {
         specialization: true,
         phone: true,
         email: true,
-        payType: true,
-        baseSalary: true,
-        perPatientShare: true,
       },
     });
 

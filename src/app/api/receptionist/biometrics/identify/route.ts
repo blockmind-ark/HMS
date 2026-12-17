@@ -10,7 +10,7 @@ import { CandidateTemplate, FingerPosition } from "@/lib/biometrics/types";
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions);
-  if (!session) {
+  if (!session || !["ADMIN", "RECEPTIONIST"].includes(session.user.role)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -31,6 +31,9 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json().catch(() => ({}));
+    if (process.env.NODE_ENV === "production" && body.isMock) {
+      return NextResponse.json({ error: "Mock verification disabled in production" }, { status: 403 });
+    }
     const adapter = getBiometricScannerAdapter();
     const deviceInfo = await adapter.getDeviceInfo();
 
@@ -89,7 +92,6 @@ export async function POST(req: NextRequest) {
             take: 10,
             include: { items: { include: { medicine: true } } },
           },
-          biometricEnrollments: true,
         },
       });
 
@@ -101,7 +103,7 @@ export async function POST(req: NextRequest) {
           status: "MATCH_FOUND",
           confidenceScore: 94.2,
           fingerPosition: "RIGHT_THUMB",
-          patient: legacyPatient,
+          patient: { ...legacyPatient, biometricHash: undefined },
           isMock: true,
           message: `Identified returning patient: ${legacyPatient.name} (${legacyPatient.patientUid}).`,
         });
@@ -188,7 +190,6 @@ export async function POST(req: NextRequest) {
           take: 15,
           include: { items: { include: { medicine: true } } },
         },
-        biometricEnrollments: true,
       },
     });
 
@@ -213,7 +214,7 @@ export async function POST(req: NextRequest) {
       status: "MATCH_FOUND",
       confidenceScore: matchResult.confidenceScore,
       fingerPosition: matchResult.fingerPosition,
-      patient: patientDossier,
+      patient: { ...patientDossier, biometricHash: undefined },
       isMock: adapter.isMock,
       message: `Identified patient: ${patientDossier.name} (${patientDossier.patientUid}) with ${matchResult.confidenceScore}% match assurance.`,
     });

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   ShieldAlert,
   CheckCircle2,
@@ -20,23 +20,22 @@ import {
   User,
   Calendar,
   Eye,
-  Edit3,
-  Sliders,
-  Percent,
-  Ban,
 } from "lucide-react";
 import {
   ShiftClosingVoucherModal,
   ShiftClosingData,
 } from "@/components/modals/ShiftClosingVoucherModal";
+import { AdminStockReviewDialog, type StockReviewMode } from "./AdminStockReviewDialog";
 import { ShiftSubmissionDetailsModal } from "@/components/modals/ShiftSubmissionDetailsModal";
 
 interface ApprovalsManagementViewProps {
   onActionComplete?: () => void;
+  stockApprovalId?: string;
 }
 
 export function ApprovalsManagementView({
   onActionComplete,
+  stockApprovalId,
 }: ApprovalsManagementViewProps) {
   const [activeSubTab, setActiveSubTab] = useState<
     "adjustments" | "shifts" | "stock" | "history"
@@ -60,83 +59,8 @@ export function ApprovalsManagementView({
     action: "APPROVED" | "REJECTED";
   } | null>(null);
 
-  // Advanced Stock Review & Action Modal State
-  const [selectedStockForReview, setSelectedStockForReview] = useState<any | null>(null);
-  const [stockReviewTab, setStockReviewTab] = useState<"preview" | "edit">("preview");
-  const [modifiedStockForm, setModifiedStockForm] = useState({
-    quantity: "",
-    purchasePrice: "",
-    sellingPrice: "",
-    perOff: "0",
-    threshold: "10",
-    batchNumber: "",
-    expiryDate: "",
-    adminComment: "",
-  });
-
-  const handleOpenStockReview = (req: any) => {
-    let details = req.parsedDetails || {};
-    if (!details.medicineName && typeof req.details === "string") {
-      try {
-        details = JSON.parse(req.details);
-      } catch (e) {}
-    }
-
-    setModifiedStockForm({
-      quantity: String(details.quantity || 100),
-      purchasePrice: String(details.purchasePrice || 0),
-      sellingPrice: String(details.sellingPrice || 0),
-      perOff: String(details.perOff ?? req.currentMedicineInfo?.perOff ?? 0),
-      threshold: String(details.threshold ?? req.currentMedicineInfo?.threshold ?? 10),
-      batchNumber: details.batchNumber || "",
-      expiryDate: details.expiryDate ? new Date(details.expiryDate).toISOString().split("T")[0] : "",
-      adminComment: "",
-    });
-    setSelectedStockForReview(req);
-    setStockReviewTab("preview");
-  };
-
-  const handleProcessStockAction = async (actionStatus: "APPROVED" | "REJECTED" | "CANCELLED") => {
-    if (!selectedStockForReview) return;
-    setProcessing(true);
-    try {
-      const res = await fetch("/api/admin/approvals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: "STOCK",
-          id: selectedStockForReview.id,
-          status: actionStatus,
-          comment: modifiedStockForm.adminComment.trim() || undefined,
-          modifiedData: actionStatus === "APPROVED" ? {
-            quantity: modifiedStockForm.quantity,
-            purchasePrice: modifiedStockForm.purchasePrice,
-            sellingPrice: modifiedStockForm.sellingPrice,
-            perOff: modifiedStockForm.perOff,
-            threshold: modifiedStockForm.threshold,
-            batchNumber: modifiedStockForm.batchNumber,
-            expiryDate: modifiedStockForm.expiryDate,
-          } : undefined,
-        }),
-      });
-
-      const data = await res.json();
-      if (res.ok) {
-        const actionLabel = actionStatus === "APPROVED" ? "approved & committed to live inventory" : (actionStatus === "CANCELLED" ? "cancelled / archived" : "rejected");
-        setNotification(`Stock request successfully ${actionLabel}!`);
-        setSelectedStockForReview(null);
-        fetchApprovals();
-        if (onActionComplete) onActionComplete();
-        setTimeout(() => setNotification(null), 4000);
-      } else {
-        alert(data.error || "Failed to process stock action.");
-      }
-    } catch (e: any) {
-      alert(e.message || "Network error");
-    } finally {
-      setProcessing(false);
-    }
-  };
+  const [stockReview, setStockReview] = useState<{ id: string; mode: StockReviewMode } | null>(null);
+  const handleOpenStockReview = (request: { id: string }, mode: StockReviewMode = "preview") => setStockReview({ id: request.id, mode });
 
   const [adminComment, setAdminComment] = useState("");
   const [processing, setProcessing] = useState(false);
@@ -169,8 +93,19 @@ export function ApprovalsManagementView({
   };
 
   useEffect(() => {
-    fetchApprovals();
+    void fetchApprovals();
   }, []);
+
+  const openedApproval = useRef<string>();
+  useEffect(() => {
+    if (!stockApprovalId || openedApproval.current === stockApprovalId) return;
+    setActiveSubTab("stock");
+    const request = requests.find(item => item.id === stockApprovalId);
+    if (request) {
+      openedApproval.current = stockApprovalId;
+      handleOpenStockReview(request);
+    }
+  }, [stockApprovalId, requests.length]);
 
   const handleProcessAction = async () => {
     if (!selectedItem) return;
@@ -715,24 +650,14 @@ export function ApprovalsManagementView({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2 flex-shrink-0 flex-wrap sm:flex-nowrap">
-                    <button
-                      onClick={() => handleOpenStockReview(req)}
-                      className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold shadow-sm transition-colors flex items-center gap-1.5"
-                      title="Review details, preview live state comparison, or modify parameters before approving"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Preview / Edit &amp; Action</span>
-                    </button>
-                    <button
-                      onClick={() => {
-                        handleOpenStockReview(req);
-                      }}
-                      className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm transition-colors flex items-center gap-1.5"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Approve</span>
-                    </button>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {([["preview", "Preview"], ["edit", "Edit"], ["approve", "Approve"], ["reject", "Reject"]] as const).map(([mode, label]) => (
+                      <button type="button" key={mode} disabled={mode === "edit" && !req.purchase}
+                        onClick={() => handleOpenStockReview(req, mode)}
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 hover:bg-emerald-50 disabled:opacity-40">
+                        {label}
+                      </button>
+                    ))}
                   </div>
                 </div>
               );
@@ -913,6 +838,8 @@ export function ApprovalsManagementView({
                     )}
                   </div>
 
+                  <button type="button" onClick={() => handleOpenStockReview(req)}
+                    className="rounded-lg border bg-white px-2 py-1 text-xs font-bold text-slate-700">Review decision</button>
                   <div className="text-right">
                     <span
                       className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
@@ -1096,401 +1023,17 @@ export function ApprovalsManagementView({
         }}
       />
 
-      {/* Advanced Stock Intake Review & Management Modal */}
-      {selectedStockForReview && (() => {
-        let details = selectedStockForReview.parsedDetails || {};
-        if (!details.medicineName && typeof selectedStockForReview.details === "string") {
-          try {
-            details = JSON.parse(selectedStockForReview.details);
-          } catch (e) {}
-        }
-        const medInfo = selectedStockForReview.currentMedicineInfo || null;
-        const currentStock = medInfo?.currentStock ?? 0;
-        const requestedQty = parseInt(modifiedStockForm.quantity || "0", 10) || 0;
-        const resultingStock = currentStock + requestedQty;
-
-        const sp = parseFloat(modifiedStockForm.sellingPrice || "0") || 0;
-        const pp = parseFloat(modifiedStockForm.purchasePrice || "0") || 0;
-        const calcMargin = sp > 0 ? (((sp - pp) / sp) * 100).toFixed(1) : "0";
-        const totalBatchVal = requestedQty * sp;
-
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-150">
-            <div className="bg-white rounded-3xl shadow-2xl max-w-3xl w-full overflow-hidden border border-slate-100 flex flex-col max-h-[92vh]">
-              {/* Modal Header */}
-              <div className="p-5 bg-gradient-to-r from-slate-900 via-purple-950 to-indigo-950 text-white flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-2xl bg-purple-500/20 text-purple-400 font-extrabold flex items-center justify-center border border-purple-400/30">
-                    <Package className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-base font-extrabold">
-                        {details.medicineName || "Stock Intake Request"}
-                      </h3>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-400 text-slate-950">
-                        Pending Admin Decision
-                      </span>
-                    </div>
-                    <p className="text-xs text-purple-200 mt-0.5">
-                      Batch #{details.batchNumber} · Requested by {selectedStockForReview.requestedBy?.name || "Staff"} on {new Date(selectedStockForReview.createdAt).toLocaleDateString()}
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  onClick={() => setSelectedStockForReview(null)}
-                  className="p-1.5 text-purple-300 hover:text-white rounded-xl hover:bg-white/10 transition-colors"
-                >
-                  ✕
-                </button>
-              </div>
-
-              {/* Subtab Switcher */}
-              <div className="px-6 pt-4 pb-2 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => setStockReviewTab("preview")}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
-                      stockReviewTab === "preview"
-                        ? "bg-purple-600 text-white shadow-sm"
-                        : "text-slate-600 hover:bg-slate-200/60"
-                    }`}
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>1. Preview &amp; State Comparison</span>
-                  </button>
-                  <button
-                    onClick={() => setStockReviewTab("edit")}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
-                      stockReviewTab === "edit"
-                        ? "bg-purple-600 text-white shadow-sm"
-                        : "text-slate-600 hover:bg-slate-200/60"
-                    }`}
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>2. Modify / Re-enter Values</span>
-                  </button>
-                </div>
-
-                <span className="text-[11px] font-medium text-slate-400">
-                  {stockReviewTab === "preview" ? "Live vs Proposed Audit View" : "Override values before final approval"}
-                </span>
-              </div>
-
-              {/* Modal Body */}
-              <div className="p-6 overflow-y-auto space-y-5 flex-1">
-                {stockReviewTab === "preview" ? (
-                  <div className="space-y-4">
-                    {/* Comparison Cards Grid */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {/* Left: Current State */}
-                      <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
-                        <div className="flex items-center justify-between border-b border-slate-200/70 pb-2">
-                          <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                            Current Active Inventory State
-                          </span>
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-700">
-                            Pre-Approval
-                          </span>
-                        </div>
-
-                        <div className="space-y-2 text-xs">
-                          <div className="flex justify-between py-1 border-b border-slate-100">
-                            <span className="text-slate-500">Live Available Stock:</span>
-                            <span className="font-bold text-slate-900">{currentStock} units</span>
-                          </div>
-                          <div className="flex justify-between py-1 border-b border-slate-100">
-                            <span className="text-slate-500">Safety Alert Threshold:</span>
-                            <span className="font-bold text-slate-900">&le; {medInfo?.threshold ?? 10} units</span>
-                          </div>
-                          <div className="flex justify-between py-1 border-b border-slate-100">
-                            <span className="text-slate-500">Current Per Off:</span>
-                            <span className="font-bold text-purple-700">{medInfo?.perOff ?? 0}%</span>
-                          </div>
-                          <div className="flex justify-between py-1 border-b border-slate-100">
-                            <span className="text-slate-500">Active Selling Price:</span>
-                            <span className="font-bold text-slate-900">Rs. {medInfo?.sellingPrice ?? 0}</span>
-                          </div>
-                          <div className="flex justify-between py-1">
-                            <span className="text-slate-500">Active Cost Price:</span>
-                            <span className="font-bold text-slate-700">Rs. {medInfo?.purchasePrice ?? 0}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Right: Proposed / Modified State */}
-                      <div className="p-4 bg-purple-50/60 border border-purple-200 rounded-2xl space-y-3">
-                        <div className="flex items-center justify-between border-b border-purple-200/70 pb-2">
-                          <span className="text-xs font-bold uppercase tracking-wider text-purple-900">
-                            Proposed Pharmacist Request
-                          </span>
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-200 text-purple-900">
-                            Pending Commit
-                          </span>
-                        </div>
-
-                        <div className="space-y-2 text-xs">
-                          <div className="flex justify-between py-1 border-b border-purple-100">
-                            <span className="text-purple-800">Intake Batch Quantity:</span>
-                            <span className="font-black text-purple-950">+{requestedQty} units</span>
-                          </div>
-                          <div className="flex justify-between py-1 border-b border-purple-100">
-                            <span className="text-purple-800">Proposed Alert Threshold:</span>
-                            <span className="font-bold text-purple-950">&le; {modifiedStockForm.threshold} units</span>
-                          </div>
-                          <div className="flex justify-between py-1 border-b border-purple-100">
-                            <span className="text-purple-800">Requested Per Off (%):</span>
-                            <span className="font-black text-purple-700">{modifiedStockForm.perOff}% Off</span>
-                          </div>
-                          <div className="flex justify-between py-1 border-b border-purple-100">
-                            <span className="text-purple-800">Selling Price:</span>
-                            <span className="font-bold text-purple-950">Rs. {modifiedStockForm.sellingPrice}</span>
-                          </div>
-                          <div className="flex justify-between py-1">
-                            <span className="text-purple-800">Purchase Cost:</span>
-                            <span className="font-bold text-purple-950">Rs. {modifiedStockForm.purchasePrice}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Impact Banner */}
-                    <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
-                      <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
-                          Resulting Total Stock
-                        </span>
-                        <div className="text-lg font-black text-emerald-950">
-                          {resultingStock} units
-                        </div>
-                        <span className="text-[10px] text-emerald-600">
-                          ({currentStock} current + {requestedQty} new)
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
-                          Estimated Profit Margin
-                        </span>
-                        <div className="text-lg font-black text-emerald-950">
-                          {calcMargin}%
-                        </div>
-                        <span className="text-[10px] text-emerald-600">
-                          Rs. {sp - pp} profit / unit
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
-                          Total Batch Value
-                        </span>
-                        <div className="text-lg font-black text-emerald-950">
-                          Rs. {totalBatchVal.toLocaleString()}
-                        </div>
-                        <span className="text-[10px] text-emerald-600">
-                          at proposed retail price
-                        </span>
-                      </div>
-                    </div>
-
-                    {details.reason && (
-                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700">
-                        <span className="font-bold text-slate-900">Pharmacist Submission Note:</span> &ldquo;{details.reason}&rdquo;
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl text-purple-900 text-xs">
-                      <strong>Admin Parameter Override:</strong> You can modify any requested values below. Approving will commit these modified values into live POS inventory.
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                          Batch Number *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={modifiedStockForm.batchNumber}
-                          onChange={(e) =>
-                            setModifiedStockForm({ ...modifiedStockForm, batchNumber: e.target.value })
-                          }
-                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500 font-mono"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                          Intake Quantity (Units) *
-                        </label>
-                        <input
-                          type="number"
-                          required
-                          min="1"
-                          value={modifiedStockForm.quantity}
-                          onChange={(e) =>
-                            setModifiedStockForm({ ...modifiedStockForm, quantity: e.target.value })
-                          }
-                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                          Purchase Cost (Rs.) *
-                        </label>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          required
-                          value={modifiedStockForm.purchasePrice}
-                          onChange={(e) =>
-                            setModifiedStockForm({ ...modifiedStockForm, purchasePrice: e.target.value })
-                          }
-                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                          Selling Price (Rs.) *
-                        </label>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          required
-                          value={modifiedStockForm.sellingPrice}
-                          onChange={(e) =>
-                            setModifiedStockForm({ ...modifiedStockForm, sellingPrice: e.target.value })
-                          }
-                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                          Per Off (%) / Discount Rate *
-                        </label>
-                        <div className="relative">
-                          <input
-                            type="number"
-                            step="0.5"
-                            min="0"
-                            max="100"
-                            value={modifiedStockForm.perOff}
-                            onChange={(e) =>
-                              setModifiedStockForm({ ...modifiedStockForm, perOff: e.target.value })
-                            }
-                            className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                          />
-                          <span className="absolute right-3 top-2 text-[11px] text-slate-400 font-bold">%</span>
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                          Warning Alert Threshold (Units) *
-                        </label>
-                        <input
-                          type="number"
-                          min="1"
-                          required
-                          value={modifiedStockForm.threshold}
-                          onChange={(e) =>
-                            setModifiedStockForm({ ...modifiedStockForm, threshold: e.target.value })
-                          }
-                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                          Batch Expiry Date *
-                        </label>
-                        <input
-                          type="date"
-                          required
-                          value={modifiedStockForm.expiryDate}
-                          onChange={(e) =>
-                            setModifiedStockForm({ ...modifiedStockForm, expiryDate: e.target.value })
-                          }
-                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                        />
-                      </div>
-
-                      <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between">
-                        <div>
-                          <div className="text-[11px] font-bold text-slate-500">Live Margin Outcome:</div>
-                          <div className="text-base font-black text-emerald-700">{calcMargin}%</div>
-                        </div>
-                        <div>
-                          <div className="text-[11px] font-bold text-slate-500">Live Total Stock:</div>
-                          <div className="text-base font-black text-slate-900">{resultingStock} units</div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Optional Admin Note */}
-                <div className="pt-2">
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                    Admin Audit Note / Decision Remarks (Optional)
-                  </label>
-                  <textarea
-                    rows={2}
-                    placeholder="Enter any audit observations, reasons for modification, rejection, or cancellation..."
-                    value={modifiedStockForm.adminComment}
-                    onChange={(e) =>
-                      setModifiedStockForm({ ...modifiedStockForm, adminComment: e.target.value })
-                    }
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                  />
-                </div>
-              </div>
-
-              {/* Modal Footer with Actions */}
-              <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                <button
-                  type="button"
-                  disabled={processing}
-                  onClick={() => handleProcessStockAction("CANCELLED")}
-                  className="px-3.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5"
-                  title="Cancel and archive this request entirely"
-                >
-                  <Ban className="w-3.5 h-3.5" />
-                  <span>Cancel / Archive Request</span>
-                </button>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={processing}
-                    onClick={() => handleProcessStockAction("REJECTED")}
-                    className="px-3.5 py-2 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5"
-                  >
-                    <XCircle className="w-3.5 h-3.5" />
-                    <span>Reject</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={processing}
-                    onClick={() => handleProcessStockAction("APPROVED")}
-                    className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-600/20 transition-all flex items-center gap-1.5"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{processing ? "Processing..." : "Approve & Commit Stock"}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      {stockReview && <AdminStockReviewDialog key={stockReview.id} id={stockReview.id} initialMode={stockReview.mode}
+        onClose={() => setStockReview(null)}
+        onChanged={(message, finalized) => {
+          setNotification(message);
+          if (finalized) {
+            setStockReview(null);
+            onActionComplete?.();
+          }
+          void fetchApprovals();
+          setTimeout(() => setNotification(null), 4000);
+        }} />}
 
       {/* Shift Voucher Preview Modal */}
       <ShiftClosingVoucherModal

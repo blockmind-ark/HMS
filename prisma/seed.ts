@@ -5,8 +5,16 @@ import { seed289MedicinesTs } from "./seed-medicines-289";
 import { syncPosCatalogFromInventory } from "./sync-pos-catalog";
 
 const prisma = new PrismaClient();
+// Never seed predictable passwords. Supply credentials through a secure, temporary env file.
+function seedCredential(name: string): string {
+  const password = process.env[name];
+  if (!password || password.length < 12) throw new Error(`Missing secure seed credential: ${name}`);
+  return password;
+}
+
 
 async function main() {
+  if (process.env.NODE_ENV === "production") throw new Error("Destructive sample-data seed is not permitted in production");
   console.log("Seeding Ruqayya Medical Center & Pharmacy database (Pakistani PKR & Users)...");
 
   // 1. Clean existing data in reverse order of foreign key relationships
@@ -32,17 +40,16 @@ async function main() {
   // 2. Role-Based Production Users with Hashed Passwords
   console.log("Seeding production role-based credentials...");
 
-  const adminPassword = await bcrypt.hash("AdminPass123!", 10);
-  const receptionistPassword = await bcrypt.hash("ReceptionPass123!", 10);
-  const pharmacistPassword = await bcrypt.hash("PharmaPass123!", 10);
-  const doctorPassword = await bcrypt.hash("DoctorPass123!", 10);
+  const adminPassword = await bcrypt.hash(seedCredential("HMS_SEED_ADMIN_PASSWORD"), 12);
+  const receptionistPassword = await bcrypt.hash(seedCredential("HMS_SEED_RECEPTIONIST_PASSWORD"), 12);
+  const pharmacistPassword = await bcrypt.hash(seedCredential("HMS_SEED_PHARMACIST_PASSWORD"), 12);
+  const doctorPassword = await bcrypt.hash(seedCredential("HMS_SEED_DOCTOR_PASSWORD"), 12);
 
   const admin = await prisma.user.create({
     data: {
       name: "Hospital Administrator",
       email: "admin@hms.com",
       password: adminPassword,
-      displayPassword: "AdminPass123!",
       role: Role.ADMIN,
     },
   });
@@ -52,7 +59,6 @@ async function main() {
       name: "Front Desk Receptionist",
       email: "reception@hms.com",
       password: receptionistPassword,
-      displayPassword: "ReceptionPass123!",
       role: Role.RECEPTIONIST,
     },
   });
@@ -62,7 +68,6 @@ async function main() {
       name: "Dispensary Pharmacist",
       email: "pharma@hms.com",
       password: pharmacistPassword,
-      displayPassword: "PharmaPass123!",
       role: Role.PHARMACIST,
     },
   });
@@ -72,16 +77,15 @@ async function main() {
       name: "Dr. Tariq Khan (Physician)",
       email: "doctor@hms.com",
       password: doctorPassword,
-      displayPassword: "DoctorPass123!",
       role: Role.DOCTOR,
     },
   });
 
   // Also seed legacy aliases for backward test compatibility
-  const legacyAdminPassword = await bcrypt.hash("admin123", 10);
-  const legacyReceptionistPassword = await bcrypt.hash("reception123", 10);
-  const legacyPharmacistPassword = await bcrypt.hash("pharma123", 10);
-  const legacyDoctorPassword = await bcrypt.hash("doctor123", 10);
+  const legacyAdminPassword = await bcrypt.hash(seedCredential("HMS_SEED_LEGACYADMIN_PASSWORD"), 12);
+  const legacyReceptionistPassword = await bcrypt.hash(seedCredential("HMS_SEED_LEGACYRECEPTIONIST_PASSWORD"), 12);
+  const legacyPharmacistPassword = await bcrypt.hash(seedCredential("HMS_SEED_LEGACYPHARMACIST_PASSWORD"), 12);
+  const legacyDoctorPassword = await bcrypt.hash(seedCredential("HMS_SEED_LEGACYDOCTOR_PASSWORD"), 12);
 
   await prisma.user.createMany({
     data: [
@@ -89,38 +93,34 @@ async function main() {
         name: "Abu Bakar (Admin)",
         email: "admin@hms.local",
         password: legacyAdminPassword,
-        displayPassword: "admin123",
         role: Role.ADMIN,
       },
       {
         name: "Adnan Ahmed",
         email: "receptionist@hms.local",
         password: legacyReceptionistPassword,
-        displayPassword: "reception123",
         role: Role.RECEPTIONIST,
       },
       {
         name: "Muhammad Tariq",
         email: "pharmacist@hms.local",
         password: legacyPharmacistPassword,
-        displayPassword: "pharma123",
         role: Role.PHARMACIST,
       },
       {
         name: "Dr. Usman",
         email: "doctor@hms.local",
         password: legacyDoctorPassword,
-        displayPassword: "doctor123",
         role: Role.DOCTOR,
       },
     ],
   });
 
   console.log("✔ Created Production Role Users:");
-  console.log("  [ADMIN]        Email: admin@hms.com     | Password: AdminPass123!");
-  console.log("  [RECEPTIONIST] Email: reception@hms.com | Password: ReceptionPass123!");
-  console.log("  [PHARMACIST]   Email: pharma@hms.com    | Password: PharmaPass123!");
-  console.log("  [DOCTOR]       Email: doctor@hms.com    | Password: DoctorPass123!");
+  console.log("Seed user created; do not log credentials.");
+  console.log("Seed user created; do not log credentials.");
+  console.log("Seed user created; do not log credentials.");
+  console.log("Seed user created; do not log credentials.");
 
   // 3. Patients (Pakistani Demographics)
   const patient1 = await prisma.patient.create({

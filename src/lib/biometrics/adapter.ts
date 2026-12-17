@@ -278,7 +278,10 @@ export class LocalServiceScannerAdapter implements IBiometricScannerAdapter {
 
   constructor(serviceUrl?: string, pairingSecret?: string) {
     this.serviceUrl = serviceUrl || process.env.BIOMETRIC_AGENT_URL || "http://127.0.0.1:9099";
-    this.pairingSecret = pairingSecret || process.env.BIOMETRIC_AGENT_TOKEN || "Ruqayya-scanner-agent-pairing-token-2026";
+    this.pairingSecret = pairingSecret || process.env.BIOMETRIC_AGENT_TOKEN || "";
+    if (!this.pairingSecret) {
+      throw new Error("BIOMETRIC_AGENT_TOKEN is required for the local scanner");
+    }
   }
 
   private generateAuthHeaders(): Record<string, string> {
@@ -286,7 +289,7 @@ export class LocalServiceScannerAdapter implements IBiometricScannerAdapter {
     const nonce = crypto.randomBytes(16).toString("hex");
 
     const signature = crypto
-      .createHmac("sha256", this.pairingSecret || "Ruqayya-scanner-agent-pairing-token-2026")
+      .createHmac("sha256", this.pairingSecret)
       .update(`${timestamp}:${nonce}`)
       .digest("hex");
 
@@ -404,6 +407,7 @@ export class LocalServiceScannerAdapter implements IBiometricScannerAdapter {
       const data = await res.json();
       return data;
     } catch (err: any) {
+      if (process.env.NODE_ENV === "production") throw new Error("Vendor matching service unavailable");
       // Fallback to internal algorithmic matcher if vendor service does not implement 1:N endpoint
       const mockMatcher = new MockDevelopmentScannerAdapter();
       return mockMatcher.match1toN(probeTemplate, candidates);
@@ -418,6 +422,9 @@ export function getBiometricScannerAdapter(): IBiometricScannerAdapter {
   if (currentAdapter) return currentAdapter;
 
   const adapterType = process.env.BIOMETRIC_ADAPTER_TYPE || "mock";
+  if (process.env.NODE_ENV === "production" && adapterType !== "local_service") {
+    throw new Error("Biometric authentication requires a real scanner adapter in production");
+  }
 
   if (adapterType === "local_service") {
     currentAdapter = new LocalServiceScannerAdapter();

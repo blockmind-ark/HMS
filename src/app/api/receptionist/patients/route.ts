@@ -8,8 +8,8 @@ import { validateAllPatientFields } from "@/lib/validation/patient";
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions);
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!session || !["ADMIN", "RECEPTIONIST"].includes(session.user.role)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
   }
 
   const { searchParams } = new URL(req.url);
@@ -58,6 +58,9 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const { name, phone, age, gender, cnic, biometricHash, biometricCredentialId } = body;
+    if (process.env.NODE_ENV === "production" && (biometricHash || biometricCredentialId)) {
+      return NextResponse.json({ error: "Direct biometric enrollment is disabled in production" }, { status: 403 });
+    }
 
     // Strict validation for Pakistani Hospital Standards
     const validationErrors = validateAllPatientFields({ name, phone, age, gender, cnic });
@@ -148,7 +151,7 @@ export async function POST(req: NextRequest) {
       }.`,
     });
 
-    return NextResponse.json({ patient });
+    return NextResponse.json({ patient: { ...patient, biometricHash: undefined } });
   } catch (error: any) {
     console.error("Patient creation failed:", error);
     return NextResponse.json(

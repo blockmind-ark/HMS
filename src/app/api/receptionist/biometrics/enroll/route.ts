@@ -130,7 +130,6 @@ export async function POST(req: NextRequest) {
       success: true,
       enrollment,
       biometricHash: friendlyHash,
-      encryptedTemplate, // Returned if enrolling during intake before patient ID exists
       fingerPosition,
       qualityScore: captureResult.qualityScore || 90,
       isMock: adapter.isMock,

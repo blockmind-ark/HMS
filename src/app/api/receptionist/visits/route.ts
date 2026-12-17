@@ -6,7 +6,7 @@ import { recordAuditLog } from "@/lib/audit";
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions);
-  if (!session) {
+  if (!session || !["ADMIN","RECEPTIONIST","PHARMACIST"].includes(session.user.role)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -14,9 +14,9 @@ export async function GET(req: NextRequest) {
     orderBy: { createdAt: "desc" },
     take: 50,
     include: {
-      patient: true,
+      patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } },
       invoice: {
-        include: { items: true, user: true },
+        include: { items: true, user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } } },
       },
     },
   });
@@ -54,23 +54,27 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Patient not found" }, { status: 404 });
     }
 
-    const numericFee = parseFloat(fee);
-    const numericDiscount = parseFloat(discount) || 0;
-    const finalAmount = Math.max(0, numericFee - numericDiscount);
-
-    // Generate unique sequential Invoice Number: INV-YYYY-XXXX
-    const currentYear = new Date().getFullYear();
-    const totalInvoices = await prisma.invoice.count();
-    let nextNum = totalInvoices + 1;
-    let invoiceNumber = `INV-${currentYear}-${String(nextNum).padStart(4, "0")}`;
-
-    let invExists = await prisma.invoice.findUnique({ where: { invoiceNumber } });
-    while (invExists) {
-      nextNum++;
-      invoiceNumber = `INV-${currentYear}-${String(nextNum).padStart(4, "0")}`;
-      invExists = await prisma.invoice.findUnique({ where: { invoiceNumber } });
+    // Validate financial input before opening a transaction. Never allow NaN or
+    // discounts larger than the amount charged.
+    if ((typeof fee !== "number" && typeof fee !== "string") ||
+        (typeof discount !== "number" && typeof discount !== "string") ||
+        String(fee).trim() === "" || String(discount).trim() === "") {
+      return NextResponse.json({ error: "Invalid fee or discount" }, { status: 400 });
     }
+    const numericFee = Number(fee);
+    const numericDiscount = Number(discount);
+    if (!Number.isFinite(numericFee) || numericFee < 0 ||
+        !Number.isFinite(numericDiscount) || numericDiscount < 0 ||
+        numericDiscount > numericFee) {
+      return NextResponse.json({ error: "Invalid fee or discount" }, { status: 400 });
+    }
+    const finalAmount = numericFee - numericDiscount;
 
+    if (items != null && (!Array.isArray(items) || items.some((it: any) =>
+      !it || !Number.isSafeInteger(Number(it.quantity)) || Number(it.quantity) <= 0 ||
+      !Number.isFinite(Number(it.price)) || Number(it.price) < 0))) {
+      return NextResponse.json({ error: "Invalid invoice line items" }, { status: 400 });
+    }
     // Prepare line items
     const lineItems = items && Array.isArray(items) && items.length > 0
       ? items.map((it: any) => ({
@@ -88,6 +92,15 @@ export async function POST(req: NextRequest) {
 
     // Transaction to create visit and linked invoice
     const result = await prisma.$transaction(async (tx) => {
+      // Serialize invoice-number allocation across receptionist requests.
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(724003)::text`;
+      const currentYear = new Date().getFullYear();
+      let nextNum = await tx.invoice.count() + 1;
+      let invoiceNumber = `INV-${currentYear}-${String(nextNum).padStart(4, "0")}`;
+      while (await tx.invoice.findUnique({ where: { invoiceNumber } })) {
+        nextNum++;
+        invoiceNumber = `INV-${currentYear}-${String(nextNum).padStart(4, "0")}`;
+      }
       let resolvedDoctorId = body.doctorId || null;
       if (!resolvedDoctorId && tokenId) {
         const linkedToken = await tx.dailyTokenLog.findUnique({
@@ -123,8 +136,8 @@ export async function POST(req: NextRequest) {
         },
         include: {
           items: true,
-          patient: true,
-          user: true,
+          patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } },
+          user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } },
           visit: true,
           token: true,
         },

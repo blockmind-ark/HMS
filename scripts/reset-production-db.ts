@@ -5,8 +5,18 @@ import { seed289MedicinesTs } from "../prisma/seed-medicines-289";
 import { syncPosCatalogFromInventory } from "../prisma/sync-pos-catalog";
 
 const prisma = new PrismaClient();
+// Never seed predictable passwords. Supply credentials through a secure, temporary env file.
+function seedCredential(name: string): string {
+  const password = process.env[name];
+  if (!password || password.length < 12) throw new Error(`Missing secure seed credential: ${name}`);
+  return password;
+}
+
 
 async function resetProductionDatabase() {
+  if (process.env.HMS_CONFIRM_DESTRUCTIVE_RESET !== "I_ACKNOWLEDGE_DATA_LOSS") {
+    throw new Error("Destructive reset blocked: HMS_CONFIRM_DESTRUCTIVE_RESET acknowledgement required");
+  }
   console.log("================================================================================");
   console.log("     Ruqayya Medical Center & Pharmacy - Production Operational Database Reset          ");
   console.log("================================================================================");
@@ -55,61 +65,61 @@ async function resetProductionDatabase() {
 
   console.log("\n[2/5] Initializing official production role-based user accounts...");
 
-  const adminPassword = await bcrypt.hash("AdminPass123!", 10);
-  const receptionistPassword = await bcrypt.hash("ReceptionPass123!", 10);
-  const pharmacistPassword = await bcrypt.hash("PharmaPass123!", 10);
-  const doctorPassword = await bcrypt.hash("DoctorPass123!", 10);
+  const adminPassword = await bcrypt.hash(seedCredential("HMS_SEED_ADMIN_PASSWORD"), 12);
+  const receptionistPassword = await bcrypt.hash(seedCredential("HMS_SEED_RECEPTIONIST_PASSWORD"), 12);
+  const pharmacistPassword = await bcrypt.hash(seedCredential("HMS_SEED_PHARMACIST_PASSWORD"), 12);
+  const doctorPassword = await bcrypt.hash(seedCredential("HMS_SEED_DOCTOR_PASSWORD"), 12);
 
   // Upsert all 4 production users
   const admin = await prisma.user.upsert({
     where: { email: "admin@hms.com" },
-    update: { password: adminPassword, displayPassword: "AdminPass123!", role: Role.ADMIN, name: "Hospital Administrator" },
-    create: { email: "admin@hms.com", password: adminPassword, displayPassword: "AdminPass123!", role: Role.ADMIN, name: "Hospital Administrator" },
+    update: { password: adminPassword, role: Role.ADMIN, name: "Hospital Administrator" },
+    create: { email: "admin@hms.com", password: adminPassword, role: Role.ADMIN, name: "Hospital Administrator" },
   });
 
   const receptionist = await prisma.user.upsert({
     where: { email: "reception@hms.com" },
-    update: { password: receptionistPassword, displayPassword: "ReceptionPass123!", role: Role.RECEPTIONIST, name: "Front Desk Receptionist" },
-    create: { email: "reception@hms.com", password: receptionistPassword, displayPassword: "ReceptionPass123!", role: Role.RECEPTIONIST, name: "Front Desk Receptionist" },
+    update: { password: receptionistPassword, role: Role.RECEPTIONIST, name: "Front Desk Receptionist" },
+    create: { email: "reception@hms.com", password: receptionistPassword, role: Role.RECEPTIONIST, name: "Front Desk Receptionist" },
   });
 
   const pharmacist = await prisma.user.upsert({
     where: { email: "pharma@hms.com" },
-    update: { password: pharmacistPassword, displayPassword: "PharmaPass123!", role: Role.PHARMACIST, name: "Dispensary Pharmacist" },
-    create: { email: "pharma@hms.com", password: pharmacistPassword, displayPassword: "PharmaPass123!", role: Role.PHARMACIST, name: "Dispensary Pharmacist" },
+    update: { password: pharmacistPassword, role: Role.PHARMACIST, name: "Dispensary Pharmacist" },
+    create: { email: "pharma@hms.com", password: pharmacistPassword, role: Role.PHARMACIST, name: "Dispensary Pharmacist" },
   });
 
   const doctor = await prisma.user.upsert({
     where: { email: "doctor@hms.com" },
-    update: { password: doctorPassword, displayPassword: "DoctorPass123!", role: Role.DOCTOR, name: "Dr. Tariq Khan (Physician)" },
-    create: { email: "doctor@hms.com", password: doctorPassword, displayPassword: "DoctorPass123!", role: Role.DOCTOR, name: "Dr. Tariq Khan (Physician)" },
+    update: { password: doctorPassword, role: Role.DOCTOR, name: "Dr. Tariq Khan (Physician)" },
+    create: { email: "doctor@hms.com", password: doctorPassword, role: Role.DOCTOR, name: "Dr. Tariq Khan (Physician)" },
   });
 
   // Also ensure legacy aliases exist for backward compatibility
-  const legacyAdminPassword = await bcrypt.hash("admin123", 10);
+  const legacyAdminPassword = await bcrypt.hash(seedCredential("HMS_SEED_LEGACYADMIN_PASSWORD"), 12);
   await prisma.user.upsert({
     where: { email: "admin@hms.local" },
-    update: { password: legacyAdminPassword, displayPassword: "admin123" },
-    create: { email: "admin@hms.local", password: legacyAdminPassword, displayPassword: "admin123", role: Role.ADMIN, name: "Abu Bakar (Admin)" },
+    update: { password: legacyAdminPassword, },
+    create: { email: "admin@hms.local", password: legacyAdminPassword, role: Role.ADMIN, name: "Abu Bakar (Admin)" },
   });
-  const legacyReceptionistPassword = await bcrypt.hash("reception123", 10);
+  const legacyReceptionistPassword = await bcrypt.hash(seedCredential("HMS_SEED_LEGACYRECEPTIONIST_PASSWORD"), 12);
   await prisma.user.upsert({
     where: { email: "receptionist@hms.local" },
-    update: { password: legacyReceptionistPassword, displayPassword: "reception123" },
-    create: { email: "receptionist@hms.local", password: legacyReceptionistPassword, displayPassword: "reception123", role: Role.RECEPTIONIST, name: "Adnan Ahmed" },
+    update: { password: legacyReceptionistPassword, },
+    create: { email: "receptionist@hms.local", password: legacyReceptionistPassword, role: Role.RECEPTIONIST, name: "Adnan Ahmed" },
   });
-  const legacyPharmacistPassword = await bcrypt.hash("pharma123", 10);
+  const legacyPharmacistPassword = await bcrypt.hash(seedCredential("HMS_SEED_LEGACYPHARMACIST_PASSWORD"), 12);
   await prisma.user.upsert({
     where: { email: "pharmacist@hms.local" },
-    update: { password: legacyPharmacistPassword, displayPassword: "pharma123" },
-    create: { email: "pharmacist@hms.local", password: legacyPharmacistPassword, displayPassword: "pharma123", role: Role.PHARMACIST, name: "Muhammad Tariq" },
+    update: { password: legacyPharmacistPassword, },
+    create: { email: "pharmacist@hms.local", password: legacyPharmacistPassword, role: Role.PHARMACIST, name: "Muhammad Tariq" },
   });
 
   console.log("✔ Verified 4 Production User Accounts:");
-  console.log("  👑 Admin:        admin@hms.com     | Password: AdminPass123!");
-  console.log("  📋 Receptionist: reception@hms.com | Password: ReceptionPass123!");
-  console.log("  💊 Pharmacist:   pharma@hms.com    | Password: PharmaPass123!");
-  console.log("  🩺 Doctor:       doctor@hms.com    | Password: DoctorPass123!");
+  console.log("Seed user created; do not log credentials.");
+  console.log("Seed user created; do not log credentials.");
+  console.log("Seed user created; do not log credentials.");
+  console.log("Seed user created; do not log credentials.");
 
   console.log("\n[3/5] Verifying 45 hospital medical inventory purchase specifications...");
   await seedInventoryPurchases(prisma);

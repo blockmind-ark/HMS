@@ -52,9 +52,9 @@ async function runVerification() {
 
   // 1. Authenticate users
   console.log("Step 1: Authenticating Sessions...");
-  const recepCookie = await login("receptionist@hms.local", "reception123");
-  const pharmaCookie = await login("pharmacist@hms.local", "pharma123");
-  const adminCookie = await login("admin@hms.local", "admin123");
+  const recepCookie = await login("receptionist@hms.local", process.env.HMS_TEST_RECEPTIONIST_PASSWORD || "");
+  const pharmaCookie = await login("pharmacist@hms.local", process.env.HMS_TEST_PHARMACIST_PASSWORD || "");
+  const adminCookie = await login("admin@hms.local", process.env.HMS_TEST_ADMIN_PASSWORD || "");
   console.log("   ✔ Receptionist logged in successfully.");
   console.log("   ✔ Pharmacist logged in successfully.");
   console.log("   ✔ Administrator logged in successfully.\n");

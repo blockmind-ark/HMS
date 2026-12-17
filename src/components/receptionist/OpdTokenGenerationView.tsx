@@ -411,8 +411,20 @@ export function printTokenSlip(token: {
             Keep this slip until consultation is complete.
           </div>
           <div class="divider"></div>
+          <div lang="ur" dir="rtl" style="text-align: center; font-family: 'Noto Naskh Arabic', 'Noto Nastaliq Urdu', 'Arial', sans-serif; font-size: 13px; font-weight: bold; line-height: 1.85; margin: 7px 0;">
+            براہِ کرم اپنی باری کا انتظار کریں اور ٹوکن اپنے پاس محفوظ رکھیں۔
+            <br />
+            آپ کے تعاون کا شکریہ۔
+          </div>
           <div style="font-size: 9.5px; font-weight: bold; letter-spacing: 0.5px; text-transform: uppercase; margin-top: 5px; text-align: center;">
-            Powered by BlockMindArk
+            Powered by BLOCKMIND ARK
+          </div>
+          <div style="font-size: 10px; font-weight: bold; line-height: 1.5; margin-top: 5px; text-align: center;">
+            For Contact Us
+            <br />
+            051 4931254
+            <br />
+            0303 9050111
           </div>
         </div>
       </body>

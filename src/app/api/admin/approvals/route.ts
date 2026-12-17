@@ -4,6 +4,9 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { recordAuditLog } from "@/lib/audit";
 import { ApprovalStatus, ShiftStatus } from "@prisma/client";
+import { decideStockIntake, editStockIntakeAsAdmin } from "@/lib/pharmacy/stock-intake";
+import { stockError } from "@/lib/pharmacy/intake-response";
+import { sellableStock } from "@/lib/pharmacy/availability";
 
 export async function GET() {
   const session = await getServerSession(authOptions);
@@ -14,7 +17,10 @@ export async function GET() {
   const [requests, drawerAdjustments, shiftClosings] = await Promise.all([
     // 1. Pharmacy Stock Requests
     prisma.approvalRequest.findMany({
+      where: { type: "INVENTORY_ADD" },
       include: {
+        decidedBy: { select: { id: true, name: true } },
+        purchase: { select: { id: true } },
         requestedBy: {
           select: { id: true, name: true, email: true, role: true },
         },
@@ -329,7 +335,7 @@ export async function GET() {
             medicine: {
               include: {
                 batches: {
-                  where: { approvalStatus: "APPROVED", quantity: { gt: 0 } },
+                  where: sellableStock(),
                 },
               },
             },
@@ -399,9 +405,9 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { type = "STOCK", id, status, comment, modifiedData } = await req.json();
+    const { type = "STOCK", id, status, comment, modifiedData, revision, receiving, corrections, adjustmentReason } = await req.json();
 
-    if (!id || (status !== "APPROVED" && status !== "REJECTED" && status !== "CANCELLED")) {
+    if (typeof id !== "string" || !id || (status !== "APPROVED" && status !== "REJECTED" && status !== "CANCELLED")) {
       return NextResponse.json({ error: "Valid id and status ('APPROVED' | 'REJECTED' | 'CANCELLED') required." }, { status: 400 });
     }
 
@@ -411,7 +417,7 @@ export async function POST(req: NextRequest) {
     if (type === "DRAWER_ADJUSTMENT") {
       const adjustment = await prisma.drawerAdjustment.findUnique({
         where: { id },
-        include: { user: true },
+        include: { user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } } },
       });
 
       if (!adjustment) {
@@ -451,17 +457,25 @@ export async function POST(req: NextRequest) {
     if (type === "SHIFT_CLOSING") {
       const shiftClosing = await prisma.shiftClosing.findUnique({
         where: { id },
-        include: { user: true },
+        include: { user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } } },
       });
 
       if (!shiftClosing) {
         return NextResponse.json({ error: "Shift closing record not found." }, { status: 404 });
       }
 
+      if (shiftClosing.status !== ShiftStatus.PENDING_APPROVAL) {
+        return NextResponse.json({ error: "Only pending daily closing sheets can be approved or rejected." }, { status: 409 });
+      }
       const targetStatus = status === "APPROVED" ? ShiftStatus.APPROVED : ShiftStatus.REJECTED;
 
       // Atomic execution: update ShiftClosing and, if APPROVED on Pharmacy portal, restock all pending return items
       const { updatedShift, restockedItemsCount } = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(724004)::text`;
+        const current = await tx.shiftClosing.findUnique({ where: { id }, select: { status: true } });
+        if (current?.status !== ShiftStatus.PENDING_APPROVAL) {
+          throw Object.assign(new Error("Closing was already processed by another request"), { status: 409 });
+        }
         const updated = await tx.shiftClosing.update({
           where: { id },
           data: {
@@ -507,12 +521,12 @@ export async function POST(req: NextRequest) {
               let targetBatch = null;
 
               if (item.batchId) {
-                targetBatch = await tx.stockBatch.findUnique({ where: { id: item.batchId } });
+                targetBatch = await tx.stockBatch.findFirst({ where: { id: item.batchId, medicineId: item.medicineId, approvalStatus: "APPROVED" } });
               }
 
               if (!targetBatch) {
                 targetBatch = await tx.stockBatch.findFirst({
-                  where: { medicineId: item.medicineId },
+                  where: { medicineId: item.medicineId, approvalStatus: "APPROVED" },
                   orderBy: [{ createdAt: "desc" }],
                 });
               }
@@ -525,23 +539,12 @@ export async function POST(req: NextRequest) {
                   },
                 });
               } else {
-                const med = await tx.medicine.findUnique({ where: { id: item.medicineId } });
-                if (med) {
-                  const defaultExpiry = new Date();
-                  defaultExpiry.setFullYear(defaultExpiry.getFullYear() + 1);
-                  await tx.stockBatch.create({
-                    data: {
-                      medicineId: med.id,
-                      batchNumber: "RET-RESTOCK",
-                      quantity: item.quantityReturned,
-                      purchasePrice: item.unitPrice * 0.8,
-                      sellingPrice: item.unitPrice,
-                      mfgDate: new Date(),
-                      expiryDate: defaultExpiry,
-                      approvalStatus: "APPROVED",
-                    },
-                  });
-                }
+                // Untraceable returns remain part of the refund record and are not added to sellable stock.
+                await tx.auditLog.create({ data: {
+                  userId: session.user.id, action: "RETURN_STOCK_UNMATCHED",
+                  details: JSON.stringify({ returnId: ret.id, medicineId: item.medicineId, quantity: item.quantityReturned }),
+                } });
+                continue;
               }
 
               restockedCount += item.quantityReturned;
@@ -586,123 +589,36 @@ export async function POST(req: NextRequest) {
     }
 
     // -------------------------------------------------------------
-    // 3. STOCK & BATCH INTAKE APPROVAL (DEFAULT)
-    // -------------------------------------------------------------
-    const approvalReq = await prisma.approvalRequest.findUnique({
-      where: { id },
-    });
-
-    if (!approvalReq) {
-      return NextResponse.json({ error: "Approval request not found" }, { status: 404 });
-    }
-
-    let parsedDetails: any = {};
+    if (type !== "STOCK") return NextResponse.json({ error: "Unknown approval type" }, { status: 400 });
     try {
-      parsedDetails = JSON.parse(approvalReq.details);
-    } catch (e) {
-      // details might not be JSON
+      const request = await decideStockIntake(session.user, id, status, { comment, modifiedData, revision, receiving, corrections, adjustmentReason });
+      return NextResponse.json({ success: true, type: "STOCK", request });
+    } catch (error) {
+      return stockError(error);
     }
-
-    const updated = await prisma.$transaction(async (tx) => {
-      // 1. If admin modified values, merge into details
-      const mergedDetails = {
-        ...parsedDetails,
-        ...(modifiedData || {}),
-      };
-
-      // Update the approval request
-      const updatedReq = await tx.approvalRequest.update({
-        where: { id },
-        data: {
-          status: status as ApprovalStatus,
-          comment: comment || null,
-          details: JSON.stringify(mergedDetails),
-        },
-        include: { requestedBy: true },
-      });
-
-      // 2. If it is linked to a batchId, update that batch
-      if (parsedDetails.batchId) {
-        const batchUpdateData: any = {
-          approvalStatus: status === "CANCELLED" ? ApprovalStatus.CANCELLED : (status as ApprovalStatus),
-        };
-
-        if (modifiedData) {
-          if (modifiedData.quantity !== undefined && modifiedData.quantity !== "") {
-            batchUpdateData.quantity = parseInt(String(modifiedData.quantity), 10);
-          }
-          if (modifiedData.purchasePrice !== undefined && modifiedData.purchasePrice !== "") {
-            batchUpdateData.purchasePrice = parseFloat(String(modifiedData.purchasePrice));
-          }
-          if (modifiedData.sellingPrice !== undefined && modifiedData.sellingPrice !== "") {
-            batchUpdateData.sellingPrice = parseFloat(String(modifiedData.sellingPrice));
-          }
-          if (modifiedData.perOff !== undefined && modifiedData.perOff !== "") {
-            batchUpdateData.perOff = parseFloat(String(modifiedData.perOff));
-          }
-          if (modifiedData.batchNumber) {
-            batchUpdateData.batchNumber = String(modifiedData.batchNumber).trim().toUpperCase();
-          }
-          if (modifiedData.expiryDate) {
-            batchUpdateData.expiryDate = new Date(modifiedData.expiryDate);
-          }
-        }
-
-        const updatedBatch = await tx.stockBatch.update({
-          where: { id: parsedDetails.batchId },
-          data: batchUpdateData,
-        });
-
-        // 3. If approved, update medicine's threshold and perOff
-        if (status === "APPROVED") {
-          const medId = updatedBatch.medicineId || parsedDetails.medicineId;
-          if (medId) {
-            const medUpdate: any = {};
-            const rawThresh = modifiedData?.threshold ?? parsedDetails.threshold ?? parsedDetails.newThreshold;
-            if (rawThresh !== undefined && rawThresh !== null && rawThresh !== "") {
-              const threshVal = parseInt(String(rawThresh), 10);
-              if (!isNaN(threshVal) && threshVal >= 0) {
-                medUpdate.threshold = threshVal;
-              }
-            }
-
-            const rawPerOff = modifiedData?.perOff ?? parsedDetails.perOff;
-            if (rawPerOff !== undefined && rawPerOff !== null && rawPerOff !== "") {
-              const perOffVal = parseFloat(String(rawPerOff));
-              if (!isNaN(perOffVal) && perOffVal >= 0) {
-                medUpdate.perOff = perOffVal;
-              }
-            }
-
-            if (Object.keys(medUpdate).length > 0) {
-              await tx.medicine.update({
-                where: { id: medId },
-                data: medUpdate,
-              });
-            }
-          }
-        }
-      }
-
-      return updatedReq;
-    });
-
-    await recordAuditLog({
-      userId: session.user.id,
-      action: status === "APPROVED" ? "STOCK_APPROVED" : (status === "CANCELLED" ? "STOCK_CANCELLED" : "STOCK_REJECTED"),
-      details: `Admin ${session.user.name} ${status.toLowerCase()} stock request #${id.slice(-6)} for ${
-        parsedDetails.medicineName || "Batch Restock"
-      } (${parsedDetails.batchNumber || "N/A"})${
-        modifiedData ? " with admin modifications" : ""
-      }. Note: ${comment || "None"}.`,
-    });
-
-    return NextResponse.json({ success: true, type: "STOCK", request: updated });
   } catch (error: any) {
-    console.error("Admin approval error:", error);
+    if (error?.status === 409) return NextResponse.json({ error: "Closing already finalized" }, { status: 409 });
+    console.error("Admin approval error:", error?.code || "unknown");
     return NextResponse.json(
       { error: error?.message || "Failed to process approval" },
       { status: 500 }
     );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  const session = await getServerSession(authOptions);
+  if (!session || session.user.role !== "ADMIN") {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  try {
+    const body = await req.json();
+    if (typeof body?.id !== "string" || !body.id || body.id.length > 160) {
+      return NextResponse.json({ error: "A stock approval request ID is required." }, { status: 400 });
+    }
+    const request = await editStockIntakeAsAdmin(session.user, body.id, body.revision, body.corrections, body.adjustmentReason);
+    return NextResponse.json({ success: true, request });
+  } catch (error) {
+    return stockError(error);
   }
 }

@@ -3,12 +3,14 @@ import CredentialsProvider from "next-auth/providers/credentials";
 import * as bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
 import { Role } from "@prisma/client";
+import { assertLoginAllowed, recordLoginFailure, clearLoginFailures } from "@/lib/security/login-rate-limit";
 import { verifyBiometricLoginToken } from "@/lib/biometrics/auth-token";
+import { makeSessionProof, validateSessionProof } from "@/lib/security/session-revocation";
 
 export const authOptions: NextAuthOptions = {
   session: {
     strategy: "jwt",
-    maxAge: 30 * 24 * 60 * 60, // 30 days
+    maxAge: 12 * 60 * 60, // 12 hours; reviewed before public deployment
   },
   pages: {
     signIn: "/login",
@@ -24,6 +26,9 @@ export const authOptions: NextAuthOptions = {
       async authorize(credentials) {
         // 1. Biometric Token Authentication
         if (credentials?.biometricLoginToken) {
+          if (process.env.NODE_ENV === "production" && process.env.BIOMETRIC_ENABLED !== "true") {
+            throw new Error("Biometric authentication is disabled");
+          }
           const verification = verifyBiometricLoginToken(credentials.biometricLoginToken);
           if (verification.valid && verification.userId) {
             const user = await prisma.user.findUnique({
@@ -46,22 +51,26 @@ export const authOptions: NextAuthOptions = {
           throw new Error("Please enter both email and password");
         }
 
+        const normalizedEmail = credentials.email.trim().toLowerCase();
         const user = await prisma.user.findUnique({
-          where: { email: credentials.email.trim().toLowerCase() },
+          where: { email: normalizedEmail },
         });
 
         if (!user) {
-          throw new Error("No account found with this email");
+          throw new Error("Invalid email or password");
         }
 
+        await assertLoginAllowed(user.id);
         const isPasswordValid = await bcrypt.compare(
           credentials.password,
           user.password
         );
 
         if (!isPasswordValid) {
-          throw new Error("Invalid password");
+          await recordLoginFailure(user.id);
+          throw new Error("Invalid email or password");
         }
+        await clearLoginFailures(user.id);
 
         return {
           id: user.id,
@@ -75,19 +84,32 @@ export const authOptions: NextAuthOptions = {
   callbacks: {
     async jwt({ token, user }) {
       if (user) {
-        token.id = user.id;
-        token.role = user.role as Role;
+        const current = await prisma.user.findUnique({ where: { id: user.id } });
+        if (!current) return { ...token, id: undefined, role: undefined, sessionProof: undefined, revoked: true };
+        token.id = current.id;
+        token.role = current.role;
+        token.sessionProof = makeSessionProof(current);
+        token.revoked = false;
+        return token;
       }
+      // Called for every server-side session retrieval. Fail closed if reset/deleted/role changed.
+      const current = await validateSessionProof(token.id, token.sessionProof);
+      if (!current) return { ...token, id: undefined, role: undefined, sessionProof: undefined, revoked: true };
+      token.role = current.role as Role;
+      token.revoked = false;
       return token;
     },
     async session({ session, token }) {
-      if (token && session.user) {
-        session.user.id = token.id as string;
+      if (token.revoked || !token.id || !token.sessionProof) {
+        return null as unknown as typeof session;
+      }
+      if (session.user) {
+        session.user.id = token.id;
         session.user.role = token.role as Role;
       }
       return session;
     },
   },
-  secret: process.env.NEXTAUTH_SECRET || "hospital-management-system-super-secret-key-2026",
+  secret: process.env.NEXTAUTH_SECRET,
 };
 

@@ -1,16 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getStockSession } from "@/lib/pharmacy/stock-session";
 import { prisma } from "@/lib/prisma";
 
 function escapeCSV(val: any): string {
   if (val === null || val === undefined) return '""';
-  const str = String(val).replace(/"/g, '""');
+  const safe = typeof val === "string" && /^[=+@\-\t\r\n]/.test(val.trimStart()) ? "'" + val : val;
+  const str = String(safe).replace(/"/g, '""');
   return `"${str}"`;
 }
 
 export async function GET(req: NextRequest) {
-  const session = await getServerSession(authOptions);
+  const session = await getStockSession(req);
   if (!session || (session.user.role !== "ADMIN" && session.user.role !== "PHARMACIST")) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -25,6 +25,7 @@ export async function GET(req: NextRequest) {
   const medicines = await prisma.medicineInventory.findMany({
     where,
     orderBy: { sNo: "asc" },
+    include: { approval: { select: { status: true, decidedAt: true, comment: true } } },
   });
 
   const headers = [
@@ -42,6 +43,12 @@ export async function GET(req: NextRequest) {
     "Batch no",
     "Expiry date",
     "Credit status",
+    "Approval status",
+    "Purchase date",
+    "Approval reference",
+    "Stock batch reference",
+    "Decision date",
+    "Rejection reason",
   ];
 
   const rows = medicines.map((m) => {
@@ -66,13 +73,19 @@ export async function GET(req: NextRequest) {
       escapeCSV(m.batchNo),
       escapeCSV(formattedExpiry),
       escapeCSV(m.isCredit ? "Credit" : "Cash"),
+      escapeCSV(m.approval?.status ?? "HISTORICAL"),
+      escapeCSV(m.purchaseDate?.toISOString().slice(0, 10)),
+      escapeCSV(m.approvalId),
+      escapeCSV(m.stockBatchId),
+      escapeCSV(m.approval?.decidedAt?.toISOString()),
+      escapeCSV(m.approval?.status === "REJECTED" ? m.approval.comment : null),
     ].join(",");
   });
 
   const csvContent = [headers.map(escapeCSV).join(","), ...rows].join("\r\n");
 
   const todayStr = new Date().toISOString().split("T")[0];
-  const filename = `hospital-medicine-purchase-sheet-289-${todayStr}.csv`;
+  const filename = `hospital-medicine-purchase-sheet-${todayStr}.csv`;
 
   return new NextResponse(csvContent, {
     status: 200,

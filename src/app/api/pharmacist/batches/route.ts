@@ -1,150 +1,55 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
+import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { recordAuditLog } from "@/lib/audit";
-import { ApprovalStatus } from "@prisma/client";
+import { submitStockIntake } from "@/lib/pharmacy/stock-intake";
+import { intakeResponse, stockError } from "@/lib/pharmacy/intake-response";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   const session = await getServerSession(authOptions);
-  if (!session) {
+  if (!session || !["ADMIN", "PHARMACIST"].includes(session.user.role)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-
-  const batches = await prisma.stockBatch.findMany({
-    include: {
-      medicine: true,
-    },
-    orderBy: { createdAt: "desc" },
-  });
-
-  return NextResponse.json({ batches });
+  const [batches, unreceived] = await Promise.all([
+    prisma.stockBatch.findMany({ include: { medicine: true, purchases: {
+      take: 1, orderBy: { createdAt: "desc" }, select: {
+        approval: { select: { createdAt: true, decidedAt: true } },
+      },
+    } }, orderBy: { createdAt: "desc" } }),
+    prisma.medicineInventory.findMany({
+      where: { stockBatchId: null, approvalId: { not: null } },
+      include: { medicine: true, approval: true },
+      orderBy: { createdAt: "desc" },
+    }),
+  ]);
+  return NextResponse.json({ batches: [...unreceived.map(purchase => ({
+    id: purchase.id, medicine: purchase.medicine, batchNumber: purchase.batchNo,
+    quantity: purchase.qtyPurchased, sellingPrice: purchase.perUnitSelling, purchasePrice: purchase.perUnitCost,
+    approvalStatus: purchase.approval?.status, expiryDate: purchase.expiryDate, createdAt: purchase.createdAt,
+    decidedAt: purchase.approval?.decidedAt, rejectionReason: purchase.approval?.status === "REJECTED" ? purchase.approval.comment : null,
+  })), ...batches.map(({ purchases, ...batch }) => ({
+    ...batch, submittedAt: purchases[0]?.approval?.createdAt, decidedAt: purchases[0]?.approval?.decidedAt,
+  }))] }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions);
-  if (!session || (session.user.role !== "PHARMACIST" && session.user.role !== "ADMIN")) {
+  if (!session || !["ADMIN", "PHARMACIST"].includes(session.user.role)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-
   try {
     const body = await req.json();
-    const {
-      medicineId,
-      newMedicineName,
-      newGenericName,
-      newCategory,
-      threshold,
-      newThreshold,
-      perOff,
-      batchNumber,
-      quantity,
-      purchasePrice,
-      sellingPrice,
-      mfgDate,
-      expiryDate,
-      reason,
-    } = body;
-
-    let targetMedicineId = medicineId;
-
-    const parsedPerOff = Math.min(100, Math.max(0, parseFloat(perOff) || 0));
-
-    // If new medicine is being added along with batch
-    if (!targetMedicineId && newMedicineName) {
-      const initThreshold = parseInt(threshold || newThreshold, 10) || 10;
-      const createdMed = await prisma.medicine.create({
-        data: {
-          name: newMedicineName.trim(),
-          genericName: newGenericName?.trim() || newMedicineName.trim(),
-          category: newCategory || "General",
-          threshold: initThreshold,
-          perOff: parsedPerOff,
-        },
-      });
-      targetMedicineId = createdMed.id;
+    const source = z.enum(["LOW_STOCK", "OUT_OF_STOCK", "STOCK_INTAKE"]).safeParse(body?.source ?? "STOCK_INTAKE");
+    if (!source.success || (source.data !== "STOCK_INTAKE" && !body?.medicineId)) {
+      return NextResponse.json({ error: "Select a catalog medicine and valid intake source." }, { status: 400 });
     }
-
-    if (!targetMedicineId || !batchNumber || !quantity || !purchasePrice || !sellingPrice) {
-      return NextResponse.json(
-        { error: "Medicine, batch number, quantity, and pricing are required" },
-        { status: 400 }
-      );
-    }
-
-    const medicine = await prisma.medicine.findUnique({
-      where: { id: targetMedicineId },
-    });
-
-    if (!medicine) {
-      return NextResponse.json({ error: "Medicine not found" }, { status: 404 });
-    }
-
-    const parsedThreshold =
-      threshold !== undefined && threshold !== null && threshold !== ""
-        ? parseInt(threshold, 10)
-        : (newThreshold !== undefined && newThreshold !== null && newThreshold !== ""
-            ? parseInt(newThreshold, 10)
-            : medicine.threshold || 10);
-
-    const finalThreshold = isNaN(parsedThreshold) || parsedThreshold < 0 ? 10 : parsedThreshold;
-
-    // Create the batch in PENDING state awaiting Admin approval
-    const newBatch = await prisma.stockBatch.create({
-      data: {
-        medicineId: targetMedicineId,
-        batchNumber: batchNumber.trim().toUpperCase(),
-        quantity: parseInt(quantity, 10),
-        purchasePrice: parseFloat(purchasePrice),
-        sellingPrice: parseFloat(sellingPrice),
-        perOff: parsedPerOff,
-        mfgDate: mfgDate ? new Date(mfgDate) : new Date(),
-        expiryDate: expiryDate ? new Date(expiryDate) : new Date(Date.now() + 365 * 24 * 60 * 60 * 1000 * 2),
-        approvalStatus: ApprovalStatus.PENDING,
-      },
-    });
-
-    // Create matching ApprovalRequest with threshold & perOff settings
-    const approvalReq = await prisma.approvalRequest.create({
-      data: {
-        type: "INVENTORY_ADD",
-        details: JSON.stringify({
-          medicineId: medicine.id,
-          medicineName: medicine.name,
-          genericName: medicine.genericName,
-          batchNumber: newBatch.batchNumber,
-          quantity: newBatch.quantity,
-          purchasePrice: newBatch.purchasePrice,
-          sellingPrice: newBatch.sellingPrice,
-          perOff: parsedPerOff,
-          mfgDate: newBatch.mfgDate,
-          expiryDate: newBatch.expiryDate,
-          threshold: finalThreshold,
-          reason: reason || "Pharmacist stock batch intake request.",
-          batchId: newBatch.id,
-        }),
-        requestedById: session.user.id,
-        status: ApprovalStatus.PENDING,
-      },
-    });
-
-    await recordAuditLog({
-      userId: session.user.id,
-      action: "STOCK_REQUEST_SUBMITTED",
-      details: `Submitted restock request for ${newBatch.quantity} units of ${medicine.name} (Batch: ${newBatch.batchNumber}). Awaiting Admin approval.`,
-    });
-
+    const entry = await submitStockIntake(session.user, source.data, body, req.headers.get("Idempotency-Key"));
     return NextResponse.json({
-      success: true,
-      batch: newBatch,
-      approvalRequest: approvalReq,
+      success: true, medicine: intakeResponse(entry), approvalRequest: entry.approval,
+      approvalStatus: entry.approval?.status,
     });
-  } catch (error: any) {
-    console.error("Batch request creation error:", error);
-    return NextResponse.json(
-      { error: error?.message || "Failed to submit batch request" },
-      { status: 500 }
-    );
+  } catch (error) {
+    return stockError(error);
   }
 }
-

@@ -7,7 +7,6 @@ import {
   User,
   Stethoscope,
   Pill,
-  Receipt,
   Clock,
   Calendar,
   Printer,
@@ -31,6 +30,12 @@ import { DoctorSelfServicePayrollView } from "@/components/doctor/DoctorSelfServ
 
 export default function DoctorPortal() {
   const [portalView, setPortalView] = useState<"patients" | "compensation">("patients");
+  const [clientMounted, setClientMounted] = useState(false);
+  const [printTimestamp, setPrintTimestamp] = useState("");
+  useEffect(() => {
+    setClientMounted(true);
+    setPrintTimestamp(new Date().toLocaleString());
+  }, []);
   const [patients, setPatients] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [loadingPatients, setLoadingPatients] = useState(false);
@@ -39,7 +44,8 @@ export default function DoctorPortal() {
   // Selected Patient Dossier
   const [dossier, setDossier] = useState<any | null>(null);
   const [loadingDossier, setLoadingDossier] = useState(false);
-  const [activeTab, setActiveTab] = useState<"timeline" | "visits" | "medications" | "invoices">("timeline");
+  const [dossierRevision, refreshDossier] = useState(0);
+  const [activeTab, setActiveTab] = useState<"timeline" | "visits" | "medications">("timeline");
 
   // Clinical Notes & Diagnosis Editing
   const [editingVisitId, setEditingVisitId] = useState<string | null>(null);
@@ -56,7 +62,7 @@ export default function DoctorPortal() {
     patientRequest.current = controller;
     setLoadingPatients(true);
     try {
-      const res = await fetch(`/api/doctor/patients?query=${encodeURIComponent(query)}`, { signal: controller.signal });
+      const res = await fetch(`/api/doctor/patients?query=${encodeURIComponent(query)}`, { cache: "no-store", signal: controller.signal });
       if (res.ok) {
         const data = await res.json();
         if (controller.signal.aborted) return;
@@ -65,6 +71,9 @@ export default function DoctorPortal() {
         if (data.patients?.length > 0) {
           setSelectedPatientId(current => current ?? data.patients[0].id);
         }
+      } else if (!controller.signal.aborted) {
+        setPatients([]);
+        setSelectedPatientId(null);
       }
     } catch (e) {
       if (!controller.signal.aborted) console.error(e);
@@ -74,18 +83,19 @@ export default function DoctorPortal() {
   };
 
   // Fetch Full Patient Dossier
-  const fetchDossier = async (patientId: string) => {
+  const fetchDossier = async (patientId: string, signal: AbortSignal) => {
     setLoadingDossier(true);
     try {
-      const res = await fetch(`/api/doctor/patients/${patientId}`);
-      if (res.ok) {
-        const data = await res.json();
-        setDossier(data.dossier);
-      }
-    } catch (e) {
-      console.error(e);
+      const res = await fetch(`/api/doctor/patients/${encodeURIComponent(patientId)}`, {
+        cache: "no-store",
+        signal,
+      });
+      const data = res.ok ? await res.json() : null;
+      if (!signal.aborted) setDossier(data?.dossier ?? null);
+    } catch {
+      if (!signal.aborted) setDossier(null);
     } finally {
-      setLoadingDossier(false);
+      if (!signal.aborted) setLoadingDossier(false);
     }
   };
 
@@ -95,10 +105,25 @@ export default function DoctorPortal() {
   }, [searchQuery]);
 
   useEffect(() => {
+    setDossier(null);
+    setEditingVisitId(null);
+    setEditDiagnosis("");
+    setEditNotes("");
     if (selectedPatientId) {
-      fetchDossier(selectedPatientId);
+      const controller = new AbortController();
+      void fetchDossier(selectedPatientId, controller.signal);
+      return () => controller.abort();
     }
-  }, [selectedPatientId]);
+    setLoadingDossier(false);
+  }, [selectedPatientId, dossierRevision]);
+
+  useEffect(() => {
+    function reloadRestoredPage(event: PageTransitionEvent) {
+      if (event.persisted) window.location.reload();
+    }
+    window.addEventListener("pageshow", reloadRestoredPage);
+    return () => window.removeEventListener("pageshow", reloadRestoredPage);
+  }, []);
 
   // Handle Save Clinical Findings
   const handleSaveVisitNotes = async (visitId: string) => {
@@ -107,6 +132,7 @@ export default function DoctorPortal() {
     try {
       const res = await fetch(`/api/doctor/patients/${selectedPatientId}`, {
         method: "POST",
+        cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           visitId,
@@ -118,7 +144,7 @@ export default function DoctorPortal() {
       if (res.ok) {
         setNotification("Clinical diagnosis and notes saved to patient history!");
         setEditingVisitId(null);
-        fetchDossier(selectedPatientId);
+        refreshDossier((revision) => revision + 1);
         setTimeout(() => setNotification(null), 4000);
       }
     } catch (e) {
@@ -128,7 +154,7 @@ export default function DoctorPortal() {
     }
   };
 
-  const selectedPatient = dossier?.patient;
+  const selectedPatient = dossier?.patient.id === selectedPatientId ? dossier.patient : null;
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col font-sans">
@@ -183,7 +209,7 @@ export default function DoctorPortal() {
             </button>
             <button
               onClick={() => window.print()}
-              disabled={!dossier}
+              disabled={!selectedPatient || portalView !== "patients"}
               className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -345,7 +371,7 @@ export default function DoctorPortal() {
                 OFFICIAL PATIENT MEDICAL HISTORY &amp; CLINICAL DOSSIER
               </p>
               <div className="text-xs font-mono text-slate-600">
-                Printed by: <strong className="text-black">Medical Doctor</strong> · Date: {new Date().toLocaleString()}
+                Printed by: <strong className="text-black">Medical Doctor</strong> · Date: {printTimestamp || "—"}
               </div>
             </div>
 
@@ -392,8 +418,8 @@ export default function DoctorPortal() {
                     </div>
                   </div>
 
-                  {/* 4 Financial & Encounter Summary Pills */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {/* Clinical activity summary */}
+                  <div className="grid grid-cols-2 gap-3">
                     <div className="p-3 bg-teal-50/60 border border-teal-200 rounded-xl">
                       <span className="text-[10px] font-bold text-teal-900 uppercase">
                         Consultations
@@ -401,9 +427,6 @@ export default function DoctorPortal() {
                       <div className="text-lg font-black text-teal-950 mt-0.5">
                         {dossier.summary.totalVisits} Encounters
                       </div>
-                      <span className="text-[10px] text-teal-700 font-medium">
-                        Rs. {dossier.summary.totalConsultationFees.toFixed(2)}
-                      </span>
                     </div>
 
                     <div className="p-3 bg-amber-50/60 border border-amber-200 rounded-xl">
@@ -414,33 +437,10 @@ export default function DoctorPortal() {
                         {dossier.summary.totalMedicinesDispensed} Units
                       </div>
                       <span className="text-[10px] text-amber-700 font-medium">
-                        {dossier.summary.totalPharmacySales} POS Orders
+                        {dossier.prescriptions.length} Dispensations
                       </span>
                     </div>
 
-                    <div className="p-3 bg-purple-50/60 border border-purple-200 rounded-xl">
-                      <span className="text-[10px] font-bold text-purple-900 uppercase">
-                        Pharmacy Spend
-                      </span>
-                      <div className="text-lg font-black text-purple-950 mt-0.5">
-                        Rs. {dossier.summary.totalPharmacyExpenditure.toFixed(2)}
-                      </div>
-                      <span className="text-[10px] text-purple-700 font-medium">
-                        Total Dispensary Billed
-                      </span>
-                    </div>
-
-                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
-                      <span className="text-[10px] font-bold text-slate-600 uppercase">
-                        Total Healthcare
-                      </span>
-                      <div className="text-lg font-black text-slate-900 mt-0.5">
-                        Rs. {dossier.summary.totalCombinedSpend.toFixed(2)}
-                      </div>
-                      <span className="text-[10px] text-slate-500 font-medium">
-                        Clinical + Pharmacy
-                      </span>
-                    </div>
                   </div>
                 </div>
 
@@ -481,22 +481,10 @@ export default function DoctorPortal() {
                     <Pill className="w-3.5 h-3.5" />
                     <span>Dispensed Medicines & Rx ({dossier.prescriptions.length})</span>
                   </button>
-
-                  <button
-                    onClick={() => setActiveTab("invoices")}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all whitespace-nowrap ${
-                      activeTab === "invoices"
-                        ? "bg-teal-600 text-white shadow-sm"
-                        : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
-                    }`}
-                  >
-                    <Receipt className="w-3.5 h-3.5" />
-                    <span>Invoices & Billing ({dossier.invoices.length})</span>
-                  </button>
                 </div>
 
                 {/* TAB 1: UNIFIED MEDICAL TIMELINE */}
-                {(activeTab === "timeline" || typeof window !== "undefined") && (
+                {(activeTab === "timeline" || clientMounted) && (
                   <div className={activeTab !== "timeline" ? "hidden print:block space-y-4" : "space-y-4"}>
                     <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm space-y-6">
                       <div className="flex items-center justify-between pb-3 border-b border-slate-100">
@@ -552,7 +540,7 @@ export default function DoctorPortal() {
                                           {isVisit ? "Clinical Consultation" : "Pharmacy Dispensation"}
                                         </span>
                                         <h5 className="text-xs font-extrabold text-slate-900">
-                                          {isVisit ? item.serviceType : `POS Sale #${item.saleNumber}`}
+                                          {isVisit ? item.serviceType : "Medication Dispensed"}
                                         </h5>
                                       </div>
                                       <div className="text-[11px] font-mono text-slate-400">
@@ -582,14 +570,6 @@ export default function DoctorPortal() {
                                             <strong>Doctor Findings:</strong> {item.notes}
                                           </div>
                                         )}
-                                        <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
-                                          <span>Consultation Fee: Rs. {item.fee.toFixed(2)}</span>
-                                          {item.invoice && (
-                                            <span className="text-emerald-700 font-semibold">
-                                              Invoice: {item.invoice.invoiceNumber} ({item.invoice.status})
-                                            </span>
-                                          )}
-                                        </div>
                                       </div>
                                     ) : (
                                       <div className="space-y-1.5 text-xs">
@@ -608,9 +588,6 @@ export default function DoctorPortal() {
                                         </div>
                                         <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
                                           <span>Dispensed by Pharmacist: {item.pharmacistName}</span>
-                                          <span className="font-bold text-slate-800">
-                                            Total: Rs. {item.totalAmount.toFixed(2)}
-                                          </span>
                                         </div>
                                       </div>
                                     )}
@@ -652,9 +629,6 @@ export default function DoctorPortal() {
                                     <span className="text-sm font-black text-slate-900">
                                       {v.serviceType}
                                     </span>
-                                    <span className="px-2 py-0.5 bg-teal-100 text-teal-800 text-[10px] font-bold rounded">
-                                      Rs. {v.fee.toFixed(2)}
-                                    </span>
                                   </div>
                                   <span className="text-[11px] font-mono text-slate-400">
                                     Encounter Date: {new Date(v.createdAt).toLocaleString()}
@@ -662,11 +636,6 @@ export default function DoctorPortal() {
                                 </div>
 
                                 <div className="flex items-center gap-2">
-                                  {v.invoice && (
-                                    <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg">
-                                      Paid: {v.invoice.invoiceNumber}
-                                    </span>
-                                  )}
                                   {!isEditing && (
                                     <button
                                       type="button"
@@ -782,10 +751,10 @@ export default function DoctorPortal() {
                       <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                         <h4 className="text-xs font-bold uppercase tracking-wider text-slate-900 flex items-center gap-2">
                           <Pill className="w-4 h-4 text-amber-600" />
-                          <span>Pharmaceutical Dispensary & POS Medication History</span>
+                          <span>Dispensed Medication History</span>
                         </h4>
                         <span className="text-xs font-mono text-slate-400">
-                          {dossier.prescriptions.length} dispensary checkouts
+                          {dossier.prescriptions.length} dispensations
                         </span>
                       </div>
 
@@ -798,9 +767,6 @@ export default function DoctorPortal() {
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200">
                               <div>
                                 <div className="flex items-center gap-2">
-                                  <span className="font-mono text-xs font-extrabold text-amber-700">
-                                    {sale.saleNumber}
-                                  </span>
                                   <span className="text-xs text-slate-500">
                                     Dispensed by Pharmacist <strong>{sale.pharmacistName}</strong>
                                   </span>
@@ -810,16 +776,6 @@ export default function DoctorPortal() {
                                 </span>
                               </div>
 
-                              <div className="text-right">
-                                <div className="text-xs font-black text-slate-900">
-                                  Net Paid: Rs. {sale.totalAmount.toFixed(2)}
-                                </div>
-                                {sale.discount > 0 && (
-                                  <span className="text-[10px] text-emerald-600 font-semibold">
-                                    Saved: Rs. {sale.discount.toFixed(2)} (5% Generic)
-                                  </span>
-                                )}
-                              </div>
                             </div>
 
                             {/* Itemized Medicines Table */}
@@ -832,7 +788,6 @@ export default function DoctorPortal() {
                                       <th className="px-3.5 py-2">Generic Name</th>
                                       <th className="px-3.5 py-2">Category</th>
                                       <th className="px-3.5 py-2 text-right">Qty</th>
-                                      <th className="px-3.5 py-2 text-right">Price</th>
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y divide-slate-100">
@@ -852,9 +807,6 @@ export default function DoctorPortal() {
                                         <td className="px-3.5 py-2 text-right font-mono font-bold text-slate-800">
                                           {item.quantity}
                                         </td>
-                                        <td className="px-3.5 py-2 text-right font-mono text-slate-900">
-                                          Rs. {item.totalPrice.toFixed(2)}
-                                        </td>
                                       </tr>
                                     ))}
                                   </tbody>
@@ -866,78 +818,9 @@ export default function DoctorPortal() {
 
                         {dossier.prescriptions.length === 0 && (
                           <div className="py-8 text-center text-xs text-slate-400">
-                            No dispensary medicine sales linked to this patient.
+                            No dispensed medicines linked to this patient.
                           </div>
                         )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* TAB 4: INVOICES & BILLING HISTORY */}
-                {activeTab === "invoices" && (
-                  <div className="space-y-4">
-                    <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm space-y-4">
-                      <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-900 flex items-center gap-2">
-                          <Receipt className="w-4 h-4 text-purple-600" />
-                          <span>Clinical Invoices & Cash Receipts</span>
-                        </h4>
-                        <span className="text-xs font-mono text-slate-400">
-                          {dossier.invoices.length} invoices
-                        </span>
-                      </div>
-
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs text-slate-700">
-                          <thead className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200">
-                            <tr>
-                              <th className="px-4 py-2.5">Invoice #</th>
-                              <th className="px-4 py-2.5">Date</th>
-                              <th className="px-4 py-2.5">Receptionist</th>
-                              <th className="px-4 py-2.5">Procedures Billed</th>
-                              <th className="px-4 py-2.5 text-right">Discount</th>
-                              <th className="px-4 py-2.5 text-right">Total Paid</th>
-                              <th className="px-4 py-2.5 text-center">Status</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {dossier.invoices.map((inv: any) => (
-                              <tr key={inv.id} className="hover:bg-slate-50/70">
-                                <td className="px-4 py-3 font-mono font-bold text-purple-700">
-                                  {inv.invoiceNumber}
-                                </td>
-                                <td className="px-4 py-3 text-slate-500 font-mono text-[11px]">
-                                  {new Date(inv.createdAt).toLocaleDateString()}
-                                </td>
-                                <td className="px-4 py-3 text-slate-700">
-                                  {inv.operatorName}
-                                </td>
-                                <td className="px-4 py-3 text-slate-800">
-                                  {inv.items.map((i: any) => i.description).join(", ")}
-                                </td>
-                                <td className="px-4 py-3 text-right text-emerald-600">
-                                  {inv.discount > 0 ? `-Rs. ${inv.discount.toFixed(2)}` : "Rs. 0.00"}
-                                </td>
-                                <td className="px-4 py-3 text-right font-black text-slate-900">
-                                  Rs. {inv.totalAmount.toFixed(2)}
-                                </td>
-                                <td className="px-4 py-3 text-center">
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800">
-                                    {inv.status}
-                                  </span>
-                                </td>
-                              </tr>
-                            ))}
-                            {dossier.invoices.length === 0 && (
-                              <tr>
-                                <td colSpan={7} className="px-4 py-8 text-center text-slate-400 text-xs">
-                                  No clinical invoices issued for this patient.
-                                </td>
-                              </tr>
-                            )}
-                          </tbody>
-                        </table>
                       </div>
                     </div>
                   </div>

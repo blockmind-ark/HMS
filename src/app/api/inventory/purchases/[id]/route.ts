@@ -6,14 +6,14 @@ import { recordAuditLog } from "@/lib/audit";
 
 export async function PUT(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getServerSession(authOptions);
   if (!session || (session.user.role !== "ADMIN" && session.user.role !== "PHARMACIST")) {
     return NextResponse.json({ error: "Unauthorized to edit stock purchase records" }, { status: 401 });
   }
 
-  const { id } = params;
+  const { id } = await params;
 
   try {
     const existing = await prisma.inventoryPurchase.findUnique({
@@ -90,14 +90,14 @@ export async function PUT(
 
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getServerSession(authOptions);
   if (!session || (session.user.role !== "ADMIN" && session.user.role !== "PHARMACIST")) {
     return NextResponse.json({ error: "Unauthorized to delete stock purchase records" }, { status: 401 });
   }
 
-  const { id } = params;
+  const { id } = await params;
 
   try {
     const existing = await prisma.inventoryPurchase.findUnique({

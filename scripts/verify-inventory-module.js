@@ -50,8 +50,8 @@ async function run() {
 
   // 1. Authenticate as Pharmacist & Admin
   console.log("1. Authenticating sessions...");
-  const adminCookie = await login("admin@hms.local", "admin123");
-  const pharmaCookie = await login("pharmacist@hms.local", "pharma123");
+  const adminCookie = await login("admin@hms.local", process.env.HMS_TEST_ADMIN_PASSWORD || "");
+  const pharmaCookie = await login("pharmacist@hms.local", process.env.HMS_TEST_PHARMACIST_PASSWORD || "");
   console.log("   ✔ Admin & Pharmacist sessions active.\n");
 
   // 2. Fetch inventory purchases as Pharmacist

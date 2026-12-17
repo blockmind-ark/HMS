@@ -37,8 +37,7 @@ export async function GET(req: NextRequest) {
         name: true,
         email: true,
         role: true,
-        displayPassword: true,
-        biometricHash: true,
+
         createdAt: true,
         updatedAt: true,
         biometricEnrollments: {
@@ -117,14 +116,17 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
+    if (typeof password !== "string" || password.length < 12 || Buffer.byteLength(password, "utf8") > 72) {
+      return NextResponse.json({ error: "Password must be at least 12 characters and at most 72 UTF-8 bytes." }, { status: 400 });
+    }
+    const hashedPassword = await bcrypt.hash(password, 12);
 
     const user = await prisma.user.create({
       data: {
         name: name.trim(),
         email: trimmedEmail,
         password: hashedPassword,
-        displayPassword: password.trim(),
+
         role: role as any,
         biometricHash: biometricHash ? biometricHash.trim() : null,
       },
@@ -133,8 +135,7 @@ export async function POST(req: NextRequest) {
         name: true,
         email: true,
         role: true,
-        displayPassword: true,
-        biometricHash: true,
+
         createdAt: true,
       },
     });
@@ -162,7 +163,7 @@ export async function POST(req: NextRequest) {
     await recordAuditLog({
       userId: session.user.id,
       action: "USER_CREATED",
-      details: `Admin ${session.user.name} created user account for ${user.name} (${user.email}) with role ${user.role}${user.biometricHash ? " with enrolled thumb impression." : "."}`,
+      details: `Admin ${session.user.name} created user account for ${user.name} (${user.email}) with role ${user.role}${biometricHash ? " with enrolled thumb impression." : "."}`,
     });
 
     return NextResponse.json({ user }, { status: 201 });
@@ -180,7 +181,7 @@ export async function PATCH(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const { id, newPassword, name, role } = body;
+    const { id, newPassword, name, role, revokeSessions } = body;
 
     if (!id) {
       return NextResponse.json({ error: "User ID is required." }, { status: 400 });
@@ -195,6 +196,17 @@ export async function PATCH(req: NextRequest) {
     }
 
     const updateData: any = {};
+    if (role !== undefined && !["ADMIN", "RECEPTIONIST", "DOCTOR", "PHARMACIST"].includes(role)) {
+      return NextResponse.json({ error: "Invalid staff role" }, { status: 400 });
+    }
+    if (newPassword !== undefined && typeof newPassword !== "string") {
+      return NextResponse.json({ error: "Invalid password payload" }, { status: 400 });
+    }
+    if (revokeSessions === true) {
+      // Changing updatedAt invalidates every issued JWT proof without changing the credential.
+      updateData.updatedAt = new Date(Math.max(Date.now(), existingUser.updatedAt.getTime() + 1));
+    }
+
 
     if (name && name.trim()) {
       updateData.name = name.trim();
@@ -212,15 +224,14 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (newPassword && newPassword.trim()) {
-      if (newPassword.trim().length < 6) {
+      if (newPassword.length < 12 || Buffer.byteLength(newPassword, "utf8") > 72) {
         return NextResponse.json(
-          { error: "Password must be at least 6 characters long." },
+          { error: "Password must be at least 12 characters and at most 72 UTF-8 bytes." },
           { status: 400 }
         );
       }
-      const hashedPassword = await bcrypt.hash(newPassword.trim(), 10);
+      const hashedPassword = await bcrypt.hash(newPassword, 12);
       updateData.password = hashedPassword;
-      updateData.displayPassword = newPassword.trim();
     }
 
     const updatedUser = await prisma.user.update({
@@ -231,8 +242,7 @@ export async function PATCH(req: NextRequest) {
         name: true,
         email: true,
         role: true,
-        displayPassword: true,
-        biometricHash: true,
+
         updatedAt: true,
       },
     });
@@ -241,6 +251,7 @@ export async function PATCH(req: NextRequest) {
     if (newPassword) changeDetails.push("Password updated");
     if (name) changeDetails.push(`Name changed to ${name}`);
     if (role) changeDetails.push(`Role changed to ${role}`);
+    if (revokeSessions === true) changeDetails.push("All sessions revoked");
 
     await recordAuditLog({
       userId: session.user.id,

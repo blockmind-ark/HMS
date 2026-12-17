@@ -15,7 +15,7 @@ export async function generateOpdToken(
 ): Promise<{ success: boolean; token?: GeneratedTokenResult; error?: string }> {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.id) {
+    if (!session?.user?.id || session.user.role === "DOCTOR") {
       return { success: false, error: "Unauthorized. Please sign in." };
     }
 
@@ -29,7 +29,7 @@ export async function generateOpdToken(
 export async function getTodayTokenStatus() {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.id) {
+    if (!session?.user?.id || session.user.role === "DOCTOR") {
       throw new Error("Unauthorized");
     }
     return await getTodayTokenStatusService();

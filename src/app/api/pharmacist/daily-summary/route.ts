@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { sellableStock } from "@/lib/pharmacy/availability";
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -254,16 +255,14 @@ export async function GET(req: NextRequest) {
   const allCatalogMedicines = await prisma.medicine.findMany({
     include: {
       batches: {
-        where: {
-          approvalStatus: "APPROVED",
-          quantity: { gt: 0 },
-        },
+        where: sellableStock(),
+        select: { quantity: true },
       },
     },
     orderBy: { name: "asc" },
   });
 
-  const lowStockItems = allCatalogMedicines
+  const stockItems = allCatalogMedicines
     .map((med) => {
       const totalStock = med.batches.reduce((sum, b) => sum + b.quantity, 0);
       return {
@@ -273,12 +272,14 @@ export async function GET(req: NextRequest) {
         category: med.category,
         itemType: med.itemType || "MEDICINE",
         threshold: med.threshold,
+        formPotencySpec: med.formPotencySpec,
+        perOff: med.perOff,
         totalStock,
-        isLowStock: totalStock <= med.threshold,
+        isLowStock: totalStock > 0 && totalStock <= med.threshold,
       };
-    })
-    .filter((med) => med.isLowStock)
-    .sort((a, b) => a.totalStock - b.totalStock);
+    });
+  const lowStockItems = stockItems.filter(med => med.isLowStock).sort((a, b) => a.totalStock - b.totalStock);
+  const outOfStockItems = stockItems.filter(med => med.totalStock === 0);
 
   return NextResponse.json({
     success: true,
@@ -303,6 +304,7 @@ export async function GET(req: NextRequest) {
     itemizedSales,
     transactions,
     lowStockItems,
+    outOfStockItems,
     lowStockCount: lowStockItems.length,
   });
 }

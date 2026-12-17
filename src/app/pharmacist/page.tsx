@@ -52,6 +52,10 @@ import {
   ProcessedPatientDetails,
 } from "@/components/modals/PatientProceedSuccessModal";
 
+import { StockIntakeForm, type IntakeCatalogItem } from "@/components/pharmacy/StockIntakeForm";
+import { StockNotifications } from "@/components/pharmacy/StockNotifications";
+import { pharmacyDate } from "@/lib/pharmacy/availability";
+
 const CATALOG_PAGE_SIZE = 4;
 
 interface CartItem {
@@ -80,6 +84,7 @@ const SERVICE_PRESETS = [
 
 export default function PharmacistPortal() {
   const [activeTab, setActiveTab] = useState<"pos" | "services" | "returns" | "inventory" | "accountability" | "vendors">("pos");
+  const [stockNotice, setStockNotice] = useState<{ id: string }>();
   const [inventorySubTab, setInventorySubTab] = useState<"purchaseSheet" | "batches">("purchaseSheet");
 
   // Daily Summary Stats for KPI cards
@@ -93,6 +98,7 @@ export default function PharmacistPortal() {
   // Low Stock State
   const [lowStockItems, setLowStockItems] = useState<any[]>([]);
   const [lowStockCount, setLowStockCount] = useState<number>(0);
+  const [outOfStockItems, setOutOfStockItems] = useState<IntakeCatalogItem[]>([]);
   const [filterLowStockOnly, setFilterLowStockOnly] = useState<boolean>(false);
   const [isLowStockAlarmMinimized, setIsLowStockAlarmMinimized] = useState<boolean>(true);
   const [isTokenQueueMinimized, setIsTokenQueueMinimized] = useState<boolean>(true);
@@ -114,6 +120,7 @@ export default function PharmacistPortal() {
         });
         if (data.lowStockItems) {
           setLowStockItems(data.lowStockItems);
+          setOutOfStockItems(data.outOfStockItems ?? []);
           setLowStockCount(data.lowStockCount ?? data.lowStockItems.length);
         }
       }
@@ -124,9 +131,6 @@ export default function PharmacistPortal() {
 
   // Catalog State
   const [medicines, setMedicines] = useState<any[]>([]);
-  const [restockMedicines, setRestockMedicines] = useState<any[]>([]);
-  const [restockLoading, setRestockLoading] = useState(false);
-  const [restockError, setRestockError] = useState(false);
   const [catalogPage, setCatalogPage] = useState(1);
   const [catalogTotal, setCatalogTotal] = useState(0);
   const [catalogHasNext, setCatalogHasNext] = useState(false);
@@ -422,47 +426,9 @@ export default function PharmacistPortal() {
 
   // Inventory & Batch Request State
   const [batches, setBatches] = useState<any[]>([]);
-  const [showBatchModal, setShowBatchModal] = useState(false);
-  const [batchForm, setBatchForm] = useState({
-    medicineId: "",
-    newMedicineName: "",
-    newGenericName: "",
-    newCategory: "General",
-    threshold: "10",
-    newThreshold: "10",
-    perOff: "0",
-    batchNumber: "",
-    quantity: "100",
-    purchasePrice: "50.00",
-    sellingPrice: "80.00",
-    mfgDate: new Date().toISOString().split("T")[0],
-    expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000 * 2)
-      .toISOString()
-      .split("T")[0],
-    reason: "Restock order for dispensary.",
-  });
-  const [submittingBatch, setSubmittingBatch] = useState(false);
-
-  const openRestockForMedicine = (med: any) => {
-    setBatchForm({
-      medicineId: med.id,
-      newMedicineName: "",
-      newGenericName: "",
-      newCategory: med.category || "General",
-      threshold: String(med.threshold ?? 10),
-      newThreshold: String(med.threshold ?? 10),
-      perOff: String(med.perOff ?? 0),
-      batchNumber: `BATCH-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
-      quantity: "100",
-      purchasePrice: String(med.purchasePrice || 50),
-      sellingPrice: String(med.sellingPrice || 80),
-      mfgDate: new Date().toISOString().split("T")[0],
-      expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000 * 2)
-        .toISOString()
-        .split("T")[0],
-      reason: `Low stock replenishment batch for ${med.name} (live stock: ${med.totalStock ?? 0}, safety threshold: ${med.threshold ?? 10}, per-off: ${med.perOff ?? 0}%).`,
-    });
-    setShowBatchModal(true);
+  const [intake, setIntake] = useState<{ source: "STOCK_INTAKE" | "LOW_STOCK" | "OUT_OF_STOCK"; medicine?: IntakeCatalogItem } | null>(null);
+  const openRestockForMedicine = (medicine: IntakeCatalogItem) => {
+    setIntake({ source: medicine.totalStock === 0 ? "OUT_OF_STOCK" : "LOW_STOCK", medicine });
   };
 
   // Fetch medicines & surgical supplies
@@ -508,20 +474,6 @@ export default function PharmacistPortal() {
       if (!controller.signal.aborted) setLoadingCatalog(false);
     }
   };
-
-  useEffect(() => {
-    if (!showBatchModal) return;
-    const controller = new AbortController();
-    setRestockLoading(true);
-    setRestockError(false);
-    setRestockMedicines([]);
-    fetch("/api/pharmacist/medicines", { signal: controller.signal })
-      .then(res => { if (!res.ok) throw new Error("Catalogue unavailable"); return res.json(); })
-      .then(data => { if (!controller.signal.aborted) setRestockMedicines(data.medicines || []); })
-      .catch(() => { if (!controller.signal.aborted) setRestockError(true); })
-      .finally(() => { if (!controller.signal.aborted) setRestockLoading(false); });
-    return () => controller.abort();
-  }, [showBatchModal]);
 
   // Fetch all batches for inventory tab
   const fetchBatches = async () => {
@@ -583,6 +535,28 @@ export default function PharmacistPortal() {
       fetchUltrasoundServices();
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState !== "visible") return;
+      if (activeTab === "pos") void fetchMedicines(catalogPage);
+      if (activeTab === "inventory") void fetchBatches();
+      void fetchDailyStats();
+    };
+    window.addEventListener("focus", refresh);
+    const interval = window.setInterval(refresh, 30_000);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.clearInterval(interval);
+    };
+  }, [activeTab, catalogPage, searchQuery, activeItemType, filterLowStockOnly]);
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has("stockPurchases")) {
+      setInventorySubTab("purchaseSheet");
+      setActiveTab("inventory");
+    }
+  }, []);
 
   // Add medicine or surgical item to cart
   const addToCart = (med: any) => {
@@ -735,7 +709,6 @@ export default function PharmacistPortal() {
 
   // Complete POS Checkout
   const checkoutLock = useRef(false);
-  const restockLock = useRef(false);
   const handleCheckout = async () => {
     if (checkoutLock.current || receiptOpen) return;
     if (cart.length === 0) {
@@ -808,38 +781,6 @@ export default function PharmacistPortal() {
     } finally {
       checkoutLock.current = false;
       setCheckingOut(false);
-    }
-  };
-
-  // Submit Restock Batch Request
-  const handleSubmitBatchRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (restockLock.current || restockLoading || restockError) return;
-    restockLock.current = true;
-    setSubmittingBatch(true);
-    try {
-      const res = await fetch("/api/pharmacist/batches", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(batchForm),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setShowBatchModal(false);
-        setNotification(
-          `Batch request for ${data.batch.batchNumber} submitted! Routed to Admin Approvals Center.`
-        );
-        fetchBatches();
-        fetchMedicines();
-        setTimeout(() => setNotification(null), 5000);
-      } else {
-        alert(data.error || "Failed to submit batch request");
-      }
-    } catch (e: any) {
-      alert(e.message || "Network error");
-    } finally {
-      restockLock.current = false;
-      setSubmittingBatch(false);
     }
   };
 
@@ -947,6 +888,19 @@ export default function PharmacistPortal() {
           ))}
         </section>
 
+        <div className="flex justify-end"><StockNotifications onSelect={id => { setStockNotice({ id }); setInventorySubTab("purchaseSheet"); setActiveTab("inventory"); }} /></div>
+              {outOfStockItems.length > 0 && (
+                <details className="mt-2 rounded-xl border border-slate-200 bg-white p-3">
+                  <summary className="cursor-pointer text-xs font-bold text-slate-800">Out of Stock ({outOfStockItems.length})</summary>
+                  <ul className="mt-2 max-h-52 space-y-1 overflow-y-auto text-xs">
+                    {outOfStockItems.map(item => <li key={item.id} className="flex items-center justify-between gap-2">
+                      <span>{item.name} · {item.genericName}</span>
+                      <button type="button" onClick={() => openRestockForMedicine(item)}
+                        aria-label={`Add Stock for ${item.name}`} className="rounded-lg border px-2 py-1 font-bold">Add Stock</button>
+                    </li>)}
+                  </ul>
+                </details>
+              )}
         <nav aria-label="Pharmacy sections" className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200 pb-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -1045,7 +999,7 @@ export default function PharmacistPortal() {
 
             {activeTab === "inventory" && (
               <button
-                onClick={() => setShowBatchModal(true)}
+                onClick={() => setIntake({ source: "STOCK_INTAKE" })}
                 className="min-h-9 px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
               >
                 <Plus className="w-3.5 h-3.5 text-amber-400" />
@@ -1123,7 +1077,7 @@ export default function PharmacistPortal() {
                       if (lowStockItems.length > 0) {
                         openRestockForMedicine(lowStockItems[0]);
                       } else {
-                        setShowBatchModal(true);
+                        setIntake({ source: "STOCK_INTAKE" });
                       }
                     }}
                     className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm flex-shrink-0"
@@ -1162,14 +1116,14 @@ export default function PharmacistPortal() {
 
             <div id="pharmacy-low-stock-details" hidden={isLowStockAlarmMinimized}>
               {!isLowStockAlarmMinimized && (
-                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-red-200/60">
-                  {lowStockItems.slice(0, 10).map((item: any) => (
+                <div className="flex max-h-52 flex-wrap items-center gap-2 overflow-y-auto border-t border-red-200/60 pt-1">
+                  {lowStockItems.map((item: any) => (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => openRestockForMedicine(item)}
                       className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-red-200 hover:border-red-400 hover:bg-red-50/60 rounded-xl text-xs shadow-sm transition-all text-left group"
-                      title={`Click to initiate restock batch for ${item.name}`}
+                      aria-label={`Add Stock for ${item.name}`}
                     >
                       <span className="font-extrabold text-slate-900 group-hover:text-red-700 transition-colors">
                         {item.name}
@@ -1182,7 +1136,7 @@ export default function PharmacistPortal() {
                         Limit: {item.threshold}
                       </span>
                       <span className="text-[10px] font-bold text-amber-700 underline ml-0.5">
-                        + Restock
+                        Add Stock
                       </span>
                     </button>
                   ))}
@@ -2717,7 +2671,7 @@ export default function PharmacistPortal() {
             </div>
 
             {inventorySubTab === "purchaseSheet" ? (
-              <MedicinePurchaseSheetView portalRole="PHARMACIST" />
+              <MedicinePurchaseSheetView portalRole="PHARMACIST" approvalFocus={stockNotice} />
             ) : (
             <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
               <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
@@ -2750,7 +2704,7 @@ export default function PharmacistPortal() {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {batches.map((b) => {
-                      const isExpired = new Date(b.expiryDate) < new Date();
+                      const isExpired = new Date(b.expiryDate) < new Date(pharmacyDate());
                       const thresholdLimit = b.medicine?.threshold ?? 10;
                       const isLowStock = b.quantity <= thresholdLimit;
 
@@ -2826,9 +2780,12 @@ export default function PharmacistPortal() {
                             ) : (
                               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-rose-100 text-rose-800 border border-rose-200">
                                 <AlertTriangle className="w-3 h-3 text-rose-600" />
-                                <span>Rejected</span>
+                                <span>{b.approvalStatus === "CANCELLED" ? "Cancelled" : "Rejected"}</span>
                               </span>
                             )}
+                            <div className="mt-1 text-[10px] text-slate-600">{b.submittedAt ? "Submitted" : "Recorded"} {new Date(b.submittedAt ?? b.createdAt).toLocaleDateString()}</div>
+                            {b.decidedAt && <div className="text-[10px] text-slate-600">{b.approvalStatus === "APPROVED" ? "Approved" : "Decided"} {new Date(b.decidedAt).toLocaleString()}</div>}
+                            {b.rejectionReason && <div className="text-[10px] text-rose-700">{b.rejectionReason}</div>}
                           </td>
                         </tr>
                       );
@@ -2861,270 +2818,16 @@ export default function PharmacistPortal() {
           <VendorManagementView />
         )}
 
-        {/* Submit Batch Request Modal */}
-        {showBatchModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-150">
-            <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-100">
-              <div className="p-5 bg-gradient-to-r from-slate-900 to-amber-950 text-white flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <Package className="w-5 h-5 text-amber-400" />
-                  <div>
-                    <h3 className="text-sm font-bold">New Batch Restock Request</h3>
-                    <p className="text-[11px] text-slate-400">
-                      Requires Admin approval before becoming sellable
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setShowBatchModal(false)}
-                  className="text-slate-400 hover:text-white"
-                >
-                  ✕
-                </button>
-              </div>
-
-              <form onSubmit={handleSubmitBatchRequest} className="p-6 space-y-4">
-                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs flex items-start gap-2">
-                  <Clock className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
-                  <div>
-                    <span className="font-bold">Admin Approval Gate:</span> Restock submissions are sent to the Admin Approvals Center in <strong>PENDING</strong> status. Upon approval, items become sellable in POS and the alert threshold is updated.
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                    Select Medicine (from Catalog of {catalogSummary.totalMedicines} Items)
-                  </label>
-                  {restockLoading && <p className="text-xs text-slate-500">Loading catalogue...</p>}
-                  {restockError && <p className="text-xs text-red-600">Catalogue unavailable. Close and reopen to retry.</p>}
-                  <select
-                    disabled={restockLoading || restockError}
-                    value={batchForm.medicineId}
-                    onChange={(e) => {
-                      const mid = e.target.value;
-                      const found = restockMedicines.find((m) => m.id === mid);
-                      setBatchForm({
-                        ...batchForm,
-                        medicineId: mid,
-                        threshold: found ? String(found.threshold ?? 10) : batchForm.threshold,
-                        perOff: found ? String(found.perOff ?? 0) : batchForm.perOff,
-                        purchasePrice: found && found.purchasePrice ? String(found.purchasePrice) : batchForm.purchasePrice,
-                        sellingPrice: found && found.sellingPrice ? String(found.sellingPrice) : batchForm.sellingPrice,
-                      });
-                    }}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  >
-                    <option value="">-- Or enter a brand new medicine below --</option>
-                    {restockMedicines.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name} ({m.genericName}) · Current Stock: {m.totalStock} · Alert Min: {m.threshold} · Per-Off: {m.perOff || 0}%
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {!batchForm.medicineId && !restockLoading && !restockError && (
-                  <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-2">
-                    <p className="text-[11px] font-bold text-amber-900">
-                      New Medicine Registration
-                    </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <input
-                        type="text"
-                        placeholder="Brand Name (e.g. Lipitor)"
-                        value={batchForm.newMedicineName}
-                        onChange={(e) =>
-                          setBatchForm({ ...batchForm, newMedicineName: e.target.value })
-                        }
-                        className="text-xs bg-white border border-amber-200 rounded-lg p-2 text-slate-900"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Generic Name (e.g. Atorvastatin)"
-                        value={batchForm.newGenericName}
-                        onChange={(e) =>
-                          setBatchForm({ ...batchForm, newGenericName: e.target.value })
-                        }
-                        className="text-xs bg-white border border-amber-200 rounded-lg p-2 text-slate-900"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                      Batch Number *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. BATCH-2026-X1"
-                      value={batchForm.batchNumber}
-                      onChange={(e) =>
-                        setBatchForm({ ...batchForm, batchNumber: e.target.value })
-                      }
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                      Quantity to Intake (Units) *
-                    </label>
-                    <input
-                      type="number"
-                      required
-                      min="1"
-                      value={batchForm.quantity}
-                      onChange={(e) =>
-                        setBatchForm({ ...batchForm, quantity: e.target.value })
-                      }
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                      Purchase Cost (Rs.) *
-                    </label>
-                    <input
-                      type="number"
-                      step="1"
-                      required
-                      value={batchForm.purchasePrice}
-                      onChange={(e) =>
-                        setBatchForm({ ...batchForm, purchasePrice: e.target.value })
-                      }
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                      Selling Price (Rs.) *
-                    </label>
-                    <input
-                      type="number"
-                      step="1"
-                      required
-                      value={batchForm.sellingPrice}
-                      onChange={(e) =>
-                        setBatchForm({ ...batchForm, sellingPrice: e.target.value })
-                      }
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                      Low-Stock Warning Threshold *
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="number"
-                        min="1"
-                        required
-                        value={batchForm.threshold}
-                        onChange={(e) =>
-                          setBatchForm({ ...batchForm, threshold: e.target.value, newThreshold: e.target.value })
-                        }
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                      />
-                      <span className="absolute right-3 top-2 text-[11px] text-slate-400 font-medium">units</span>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                      Per Off (%) / Discount Rate
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="number"
-                        step="0.5"
-                        min="0"
-                        max="100"
-                        value={batchForm.perOff}
-                        onChange={(e) =>
-                          setBatchForm({ ...batchForm, perOff: e.target.value })
-                        }
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                      />
-                      <span className="absolute right-3 top-2 text-[11px] text-slate-400 font-bold">%</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                      Batch Expiry Date *
-                    </label>
-                    <input
-                      type="date"
-                      required
-                      value={batchForm.expiryDate}
-                      onChange={(e) =>
-                        setBatchForm({ ...batchForm, expiryDate: e.target.value })
-                      }
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                      Mfg Date
-                    </label>
-                    <input
-                      type="date"
-                      value={batchForm.mfgDate}
-                      onChange={(e) =>
-                        setBatchForm({ ...batchForm, mfgDate: e.target.value })
-                      }
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                    Justification / Vendor Notes
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={batchForm.reason}
-                    onChange={(e) =>
-                      setBatchForm({ ...batchForm, reason: e.target.value })
-                    }
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  />
-                </div>
-
-                <div className="pt-2 flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowBatchModal(false)}
-                    className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={submittingBatch || restockLoading || restockError}
-                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-semibold shadow-md shadow-amber-600/20 disabled:opacity-50"
-                  >
-                    {submittingBatch ? "Submitting..." : "Submit to Admin Approvals"}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
+        {intake && <StockIntakeForm source={intake.source} fixedCatalog={intake.medicine}
+          onClose={() => setIntake(null)}
+          onSuccess={status => {
+            setIntake(null);
+            setNotification(status === "PENDING" ? "Purchase is pending Admin receiving and approval." : `Purchase status: ${status.toLowerCase()}.`);
+            void fetchBatches();
+            void fetchMedicines();
+            void fetchDailyStats();
+            setTimeout(() => setNotification(null), 5000);
+          }} />}
 
         {/* Thermal Receipt Modal */}
         <ThermalReceiptModal

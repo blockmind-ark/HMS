@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { sellableStock } from "@/lib/pharmacy/availability";
 
 export async function GET() {
   const session = await getServerSession(authOptions);
@@ -32,6 +33,7 @@ export async function GET() {
           select: {
             quantity: true,
             unitPrice: true,
+            unitCost: true,
             totalPrice: true,
             medicine: {
               select: { id: true, name: true, batches: { select: { purchasePrice: true } } },
@@ -50,7 +52,7 @@ export async function GET() {
       where: { status: "PENDING_APPROVAL" },
     }),
     prisma.stockBatch.findMany({
-      where: { approvalStatus: "APPROVED" },
+      where: sellableStock(),
       select: { quantity: true, purchasePrice: true },
     }),
   ]);
@@ -73,9 +75,9 @@ export async function GET() {
     for (const item of sale.items) {
       // Find average or active purchase price
       const avgPurchasePrice =
-        item.medicine.batches.length > 0
+        item.unitCost ?? (item.medicine.batches.length > 0
           ? item.medicine.batches[0].purchasePrice
-          : item.unitPrice * 0.6; // fallback 60% if no batch
+          : item.unitPrice * 0.6); // fallback 60% if no batch
       pharmacyCOGS += item.quantity * avgPurchasePrice;
 
       if (!medicineSalesMap[item.medicine.id]) {
@@ -111,7 +113,7 @@ export async function GET() {
       id: true, name: true, genericName: true, category: true,
       itemType: true, threshold: true,
       batches: {
-        where: { approvalStatus: "APPROVED", quantity: { gt: 0 } },
+        where: sellableStock(),
         select: { quantity: true },
       },
     },

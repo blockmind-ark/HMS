@@ -14,24 +14,18 @@ export interface IpCheckResult {
  * Extracts the real client IP from Next.js request headers
  */
 export function getClientIp(req: NextRequest): string {
-  // 1. Check standard reverse proxy headers
-  const forwardedFor = req.headers.get("x-forwarded-for");
-  if (forwardedFor) {
-    // If multiple IPs are chained (client, proxy1, proxy2), the first one is the client
-    const firstIp = forwardedFor.split(",")[0]?.trim();
-    if (firstIp) return normalizeIp(firstIp);
+  // Only a trusted, network-isolated reverse proxy may supply these headers.
+  // Public clients can forge X-Forwarded-For; fail closed without configured proxy.
+  if (process.env.TRUST_PROXY_HEADERS !== "true") return "unknown";
+  if (process.env.VERCEL === "1") {
+    const value = req.headers.get("x-vercel-forwarded-for");
+    return value ? normalizeIp(value.trim()) : "unknown";
   }
 
-  const realIp = req.headers.get("x-real-ip");
-  if (realIp) return normalizeIp(realIp.trim());
-
-  const clientIp = req.headers.get("x-client-ip") || req.headers.get("cf-connecting-ip");
-  if (clientIp) return normalizeIp(clientIp.trim());
-
-  // 2. Fall back to Next.js req.ip if available
-  if (req.ip) return normalizeIp(req.ip.trim());
-
-  return "127.0.0.1";
+  const forwardedFor = req.headers.get("x-forwarded-for");
+  const value = req.headers.get("x-real-ip") || forwardedFor?.split(",")[0];
+  if (!value) return "unknown";
+  return normalizeIp(value.trim());
 }
 
 /**
@@ -179,7 +173,7 @@ export function checkPortalAccess(req: NextRequest, portal: PortalKey): IpCheckR
     clientIp === "localhost" ||
     clientIp === "172.18.0.1" ||
     clientIp === "172.17.0.1";
-  if (isLoopback) {
+  if (isLoopback && process.env.VERCEL !== "1") {
     return { allowed: true, clientIp, portal, host };
   }
 

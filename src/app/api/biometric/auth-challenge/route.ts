@@ -3,6 +3,9 @@ import { prisma } from "@/lib/prisma";
 import { generateChallenge, createAuthenticationOptions } from "@/lib/webauthn";
 
 export async function POST(req: NextRequest) {
+  if (process.env.NODE_ENV === "production") {
+    return NextResponse.json({ error: "Legacy WebAuthn requires compliant assertion verification before production use" }, { status: 503 });
+  }
   try {
     const challenge = generateChallenge();
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes

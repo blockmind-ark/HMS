@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
       },
     },
     include: {
-      patient: true,
+      patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } },
       user: { select: { id: true, name: true, email: true } },
       visit: true,
       items: true,
@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
       },
     },
     include: {
-      patient: true,
+      patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } },
       user: { select: { id: true, name: true, email: true } },
       items: {
         include: {
@@ -162,9 +162,9 @@ export async function GET(req: NextRequest) {
     let saleCOGS = 0;
     const itemsSummary = sale.items.map((item) => {
       const avgPurchasePrice =
-        item.medicine.batches.length > 0
+        item.unitCost ?? (item.medicine.batches.length > 0
           ? item.medicine.batches[0].purchasePrice
-          : item.unitPrice * 0.6;
+          : item.unitPrice * 0.6);
       saleCOGS += item.quantity * avgPurchasePrice;
       return `${item.medicine.name} (x${item.quantity})`;
     });

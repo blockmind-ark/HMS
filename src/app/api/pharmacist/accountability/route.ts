@@ -126,7 +126,7 @@ export async function GET(req: NextRequest) {
         },
         sale: {
           include: {
-            patient: true,
+            patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } },
           },
         },
         processedBy: {

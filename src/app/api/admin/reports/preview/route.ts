@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { sellableStock } from "@/lib/pharmacy/availability";
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -26,6 +27,7 @@ export async function GET(req: NextRequest) {
         salesAgg,
         batches,
         totalAuditLogs,
+        pendingBatchesCount,
       ] = await Promise.all([
         prisma.visit.count(),
         prisma.visit.aggregate({ _sum: { fee: true } }),
@@ -39,16 +41,16 @@ export async function GET(req: NextRequest) {
           _sum: { totalAmount: true, discount: true },
         }),
         prisma.stockBatch.findMany({
-          select: { quantity: true, purchasePrice: true, approvalStatus: true },
+          where: sellableStock(),
+          select: { quantity: true, purchasePrice: true },
         }),
         prisma.auditLog.count(),
+        prisma.approvalRequest.count({ where: { type: "INVENTORY_ADD", status: "PENDING" } }),
       ]);
 
       const inventoryValuation = batches
-        .filter((b) => b.approvalStatus === "APPROVED")
         .reduce((sum, b) => sum + b.quantity * b.purchasePrice, 0);
 
-      const pendingBatchesCount = batches.filter((b) => b.approvalStatus === "PENDING").length;
 
       // Today's fast snapshot for daily recon
       const [year, month, day] = targetDateStr.split("-").map(Number);
@@ -123,7 +125,7 @@ export async function GET(req: NextRequest) {
           where: visitWhere,
           take: search ? 50 : 20,
           orderBy: { createdAt: "desc" },
-          include: { patient: true, invoice: true },
+          include: { patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } }, invoice: true },
         }),
         prisma.visit.groupBy({ by: ["patientId"] }),
         prisma.visit.groupBy({
@@ -200,7 +202,7 @@ export async function GET(req: NextRequest) {
           where: invoiceWhere,
           take: search ? 50 : 20,
           orderBy: { createdAt: "desc" },
-          include: { patient: true, user: true, visit: true },
+          include: { patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } }, user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } }, visit: true },
         }),
         prisma.invoice.count({ where: { status: "PAID" } }),
       ]);
@@ -247,8 +249,8 @@ export async function GET(req: NextRequest) {
           take: 10,
           orderBy: { createdAt: "desc" },
           include: {
-            patient: true,
-            user: true,
+            patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } },
+            user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } },
             items: { include: { medicine: { include: { batches: true } } } },
           },
         }),
@@ -267,9 +269,9 @@ export async function GET(req: NextRequest) {
         for (const item of s.items) {
           totalUnits += item.quantity;
           const avgCost =
-            item.medicine.batches.length > 0
+            item.unitCost ?? (item.medicine.batches.length > 0
               ? item.medicine.batches[0].purchasePrice
-              : item.unitPrice * 0.6;
+              : item.unitPrice * 0.6);
           totalCOGS += item.quantity * avgCost;
         }
       }
@@ -307,19 +309,20 @@ export async function GET(req: NextRequest) {
 
     // 5. INVENTORY PREVIEW
     if (type === "inventory") {
-      const [totalCount, batches] = await Promise.all([
+      const [totalCount, batches, liveBatches, pendingCount] = await Promise.all([
         prisma.stockBatch.count(),
         prisma.stockBatch.findMany({
           take: 10,
           orderBy: { createdAt: "desc" },
           include: { medicine: true },
         }),
+        prisma.stockBatch.findMany({ where: sellableStock(), select: { quantity: true, purchasePrice: true, sellingPrice: true, perOff: true } }),
+        prisma.approvalRequest.count({ where: { type: "INVENTORY_ADD", status: "PENDING" } }),
       ]);
 
-      const totalQuantity = batches.reduce((s, b) => s + b.quantity, 0);
-      const totalValuation = batches.reduce((s, b) => s + b.quantity * b.purchasePrice, 0);
-      const retailValuation = batches.reduce((s, b) => s + b.quantity * b.sellingPrice, 0);
-      const pendingCount = batches.filter((b) => b.approvalStatus === "PENDING").length;
+      const totalQuantity = liveBatches.reduce((s, b) => s + b.quantity, 0);
+      const totalValuation = liveBatches.reduce((s, b) => s + b.quantity * b.purchasePrice, 0);
+      const retailValuation = liveBatches.reduce((s, b) => s + b.quantity * b.sellingPrice * (1 - b.perOff / 100), 0);
 
       return NextResponse.json({
         meta: {
@@ -357,7 +360,7 @@ export async function GET(req: NextRequest) {
         prisma.auditLog.findMany({
           take: 10,
           orderBy: { createdAt: "desc" },
-          include: { user: true },
+          include: { user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } } },
         }),
         prisma.auditLog.groupBy({ by: ["userId"] }),
       ]);
@@ -399,14 +402,14 @@ export async function GET(req: NextRequest) {
       const [invoices, sales] = await Promise.all([
         prisma.invoice.findMany({
           where: { status: "PAID", createdAt: { gte: startOfDay, lte: endOfDay } },
-          include: { patient: true, user: true, visit: true },
+          include: { patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } }, user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } }, visit: true },
           orderBy: { createdAt: "desc" },
         }),
         prisma.pharmacySale.findMany({
           where: { createdAt: { gte: startOfDay, lte: endOfDay } },
           include: {
-            patient: true,
-            user: true,
+            patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } },
+            user: { select: { id: true, name: true, email: true, role: true, createdAt: true, updatedAt: true } },
             items: { include: { medicine: { include: { batches: true } } } },
           },
           orderBy: { createdAt: "desc" },
@@ -428,9 +431,9 @@ export async function GET(req: NextRequest) {
         rxDisc += s.discount;
         for (const it of s.items) {
           const avgCost =
-            it.medicine.batches.length > 0
+            it.unitCost ?? (it.medicine.batches.length > 0
               ? it.medicine.batches[0].purchasePrice
-              : it.unitPrice * 0.6;
+              : it.unitPrice * 0.6);
           rxCOGS += it.quantity * avgCost;
         }
       }

@@ -35,6 +35,7 @@ interface AdminMedicineItem {
   sellingPrice: number;
   discountedPrice?: number;
   purchasePrice: number;
+  adjustmentBatches: { id: string; batchNumber: string; quantity: number }[];
   activeBatchNumber: string;
   batchCount: number;
 }
@@ -55,9 +56,10 @@ export function AdminMedicineCatalogManagementView() {
   const [editForm, setEditForm] = useState({
     perOff: "0",
     sellingPrice: "0",
-    purchasePrice: "0",
     threshold: "10",
-    quantity: "0",
+    adjustmentBatchId: "",
+    removeUnits: "",
+    adjustmentReason: "",
   });
 
   const fetchMedicines = async () => {
@@ -92,9 +94,10 @@ export function AdminMedicineCatalogManagementView() {
     setEditForm({
       perOff: String(med.perOff ?? 0),
       sellingPrice: String(med.sellingPrice ?? 0),
-      purchasePrice: String(med.purchasePrice ?? 0),
       threshold: String(med.threshold ?? 10),
-      quantity: String(med.totalStock ?? 0),
+      adjustmentBatchId: "",
+      removeUnits: "",
+      adjustmentReason: "",
     });
   };
 
@@ -102,19 +105,9 @@ export function AdminMedicineCatalogManagementView() {
     e.preventDefault();
     if (!editingMed) return;
 
-    // Validate Quantity: non-negative integer
-    const parsedQty = Number(editForm.quantity);
-    if (isNaN(parsedQty) || !Number.isInteger(parsedQty) || parsedQty < 0) {
-      alert("Quantity (QTY) must be a valid whole number (0 or greater).");
-      return;
-    }
-
-    // Validate Selling Price: non-negative number
-    const parsedSp = Number(editForm.sellingPrice);
-    if (isNaN(parsedSp) || parsedSp < 0) {
-      alert("Selling Price must be a valid non-negative number.");
-      return;
-    }
+    const batch = editingMed.adjustmentBatches.find(item => item.id === editForm.adjustmentBatchId);
+    const adjustment = batch ? { batchId: batch.id, observedQuantity: batch.quantity,
+      removeUnits: Number(editForm.removeUnits), reason: editForm.adjustmentReason } : undefined;
 
     setSaving(true);
     try {
@@ -122,17 +115,16 @@ export function AdminMedicineCatalogManagementView() {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          perOff: editForm.perOff,
-          sellingPrice: editForm.sellingPrice,
-          purchasePrice: editForm.purchasePrice,
-          threshold: editForm.threshold,
-          quantity: parsedQty,
+          perOff: Number(editForm.perOff) === editingMed.perOff ? undefined : Number(editForm.perOff),
+          sellingPrice: Number(editForm.sellingPrice) === editingMed.sellingPrice ? undefined : Number(editForm.sellingPrice),
+          threshold: Number(editForm.threshold) === editingMed.threshold ? undefined : Number(editForm.threshold),
+          adjustment,
         }),
       });
 
       const data = await res.json();
       if (res.ok) {
-        setNotification(`Successfully updated ${editingMed.name}: QTY ${parsedQty} units, Rs. ${parsedSp}, ${editForm.perOff}% Off.`);
+        setNotification(`Saved changes for ${editingMed.name}.`);
         setEditingMed(null);
         fetchMedicines();
         setTimeout(() => setNotification(null), 4000);
@@ -446,33 +438,19 @@ export function AdminMedicineCatalogManagementView() {
             </div>
 
             <form onSubmit={handleSaveDynamicPerOff} className="p-6 space-y-4">
-              <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl text-purple-900 text-xs">
-                <strong>Immediate Direct Update:</strong> Changes will be committed directly to the medicine master, active batches, and dispensary inventory.
-              </div>
-
-              {/* Quantity (QTY) */}
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                  Quantity (QTY) / Current Stock Units *
-                </label>
-                <div className="relative">
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    required
-                    value={editForm.quantity}
-                    onChange={(e) => setEditForm({ ...editForm, quantity: e.target.value })}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                    placeholder="e.g. 100"
-                  />
-                  <span className="absolute right-3 top-2 text-[11px] text-slate-400 font-bold">Units</span>
-                </div>
-                <p className="text-[10px] text-slate-500 mt-1">
-                  Live dispensary available inventory stock units.
-                </p>
-              </div>
-
+              <label className="block text-xs font-semibold">Stock adjustment batch
+                <select value={editForm.adjustmentBatchId} onChange={event => setEditForm({ ...editForm, adjustmentBatchId: event.target.value })}
+                  className="mt-1 w-full rounded-lg border p-2">
+                  <option value="">No quantity adjustment</option>
+                  {editingMed.adjustmentBatches.map(batch => <option key={batch.id} value={batch.id}>{batch.batchNumber} · {batch.quantity} units</option>)}
+                </select>
+              </label>
+              {editForm.adjustmentBatchId && <div className="grid gap-2 text-xs">
+                <label>Units to remove <input className="rounded-lg border p-1" required type="number" min="1"
+                  value={editForm.removeUnits} onChange={event => setEditForm({ ...editForm, removeUnits: event.target.value })} /></label>
+                <label>Adjustment reason <input className="rounded-lg border p-1" required maxLength={500}
+                  value={editForm.adjustmentReason} onChange={event => setEditForm({ ...editForm, adjustmentReason: event.target.value })} /></label>
+              </div>}
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
                   Per Off (%) / Discount Rate *
@@ -480,7 +458,7 @@ export function AdminMedicineCatalogManagementView() {
                 <div className="relative">
                   <input
                     type="number"
-                    step="0.5"
+                    step="0.01"
                     min="0"
                     max="100"
                     required
@@ -502,7 +480,7 @@ export function AdminMedicineCatalogManagementView() {
                   </label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="0.01"
                     min="0"
                     required
                     value={editForm.sellingPrice}
@@ -511,20 +489,6 @@ export function AdminMedicineCatalogManagementView() {
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                    Purchase Cost (Rs.) *
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    required
-                    value={editForm.purchasePrice}
-                    onChange={(e) => setEditForm({ ...editForm, purchasePrice: e.target.value })}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                  />
-                </div>
               </div>
 
               <div>

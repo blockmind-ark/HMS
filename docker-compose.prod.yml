@@ -10,12 +10,16 @@ services:
   # 1. PostgreSQL Production Database Service
   # ----------------------------------------------------------------------------
   postgres_prod:
-    image: taimoorsunny/hms-db-prod:latest
+    image: ${HMS_POSTGRES_IMAGE:?Pin the PostgreSQL image version}
     container_name: hms_postgres_prod
-    restart: always
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 60s
+    pids_limit: 256
+    mem_limit: 1g
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hms_prod_secure_pass_2026!}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_DB: ${POSTGRES_DB:-hms_prod}
       PGDATA: /var/lib/postgresql/data/pgdata
     # Database is reachable by app_prod over the shared bridge network.
@@ -44,30 +48,45 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: taimoorsunny/hms-app-prod:latest
+    image: ${HMS_APP_IMAGE:?Set approved release image reference}
     container_name: hms_app_prod
-    restart: always
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m
+      - /app/.next/cache:rw,nosuid,nodev,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    mem_limit: 1g
+    cpus: 1.5
     ports:
-      - "${APP_PORT:-3000}:3000"
+      - "127.0.0.1:${APP_PORT:-3000}:3000"
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-hms_prod_secure_pass_2026!}@postgres_prod:5432/${POSTGRES_DB:-hms_prod}?schema=public
-      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
-      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-hms_prod_nextauth_jwt_secret_key_84920491_2026}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres_prod:5432/${POSTGRES_DB:-hms_prod}?schema=public
+      NEXTAUTH_URL: ${NEXTAUTH_URL:?NEXTAUTH_URL must be configured}
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?NEXTAUTH_SECRET is required}
       PORT: 3000
       HOSTNAME: "0.0.0.0"
       NODE_ENV: production
       # Workstation Network & IP Policies (default open on internal hospital LAN; customizable)
-      PORTAL_IP_RESTRICTIONS_ENABLED: ${PORTAL_IP_RESTRICTIONS_ENABLED:-false}
-      ALLOWED_IPS_ADMIN: ${ALLOWED_IPS_ADMIN:-*}
+      BIOMETRIC_ENABLED: ${BIOMETRIC_ENABLED:-false}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
+      PORTAL_IP_RESTRICTIONS_ENABLED: ${PORTAL_IP_RESTRICTIONS_ENABLED:-true}
+      ALLOWED_IPS_ADMIN: ${ALLOWED_IPS_ADMIN:?Configure admin IP allowlist}
       ALLOWED_IPS_RECEPTIONIST: ${ALLOWED_IPS_RECEPTIONIST:-*}
       ALLOWED_IPS_DOCTOR: ${ALLOWED_IPS_DOCTOR:-*}
       ALLOWED_IPS_PHARMACIST: ${ALLOWED_IPS_PHARMACIST:-*}
-      ALLOWED_DOMAINS_ADMIN: ${ALLOWED_DOMAINS_ADMIN:-*}
+      ALLOWED_DOMAINS_ADMIN: ${ALLOWED_DOMAINS_ADMIN:?Configure admin domain allowlist}
       ALLOWED_DOMAINS_RECEPTIONIST: ${ALLOWED_DOMAINS_RECEPTIONIST:-*}
       ALLOWED_DOMAINS_DOCTOR: ${ALLOWED_DOMAINS_DOCTOR:-*}
       ALLOWED_DOMAINS_PHARMACIST: ${ALLOWED_DOMAINS_PHARMACIST:-*}
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login',{redirect:'manual'}).then(r=>process.exit(r.status>=200&&r.status<400?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health/ready',{redirect:'manual'}).then(r=>process.exit(r.status>=200&&r.status<400?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3

@@ -1,25 +1,23 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { doctorPortalJson } from "@/lib/doctor-portal";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session || (session.user.role !== "DOCTOR" && session.user.role !== "ADMIN")) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (!session?.user?.id || (session.user.role !== "DOCTOR" && session.user.role !== "ADMIN")) {
+      return doctorPortalJson({ error: "Unauthorized" }, 401);
     }
 
-    // Resolve doctor record linked to this logged-in user
+    const isDoctor = session.user.role === "DOCTOR";
     let doctor = await prisma.doctor.findFirst({
-      where: {
-        OR: [
-          { userId: session.user.id },
-          { email: session.user.email },
-        ],
-      },
+      where: isDoctor
+        ? { userId: session.user.id }
+        : { OR: [{ userId: session.user.id }, { email: session.user.email }] },
       include: {
         attendances: {
           orderBy: { dateStr: "desc" },
@@ -49,9 +47,9 @@ export async function GET(req: NextRequest) {
     }
 
     if (!doctor) {
-      return NextResponse.json(
+      return doctorPortalJson(
         { error: "No doctor profile associated with this account." },
-        { status: 404 }
+        404
       );
     }
 
@@ -89,7 +87,20 @@ export async function GET(req: NextRequest) {
       (p) => p.year === currentYear && p.month === currentMonth
     ) || null;
 
-    return NextResponse.json({
+    const payrollFields = (payroll: (typeof doctor.payrolls)[number]) => ({
+      id: payroll.id,
+      month: payroll.month,
+      year: payroll.year,
+      basePay: payroll.basePay,
+      workingDays: payroll.workingDays,
+      totalVisits: payroll.totalVisits,
+      bonuses: payroll.bonuses,
+      deductions: payroll.deductions,
+      netPay: payroll.netPay,
+      status: payroll.status,
+    });
+
+    return doctorPortalJson({
       success: true,
       doctor: {
         id: doctor.id,
@@ -103,17 +114,17 @@ export async function GET(req: NextRequest) {
         workingDaysCount: workingDaysCount || 22,
         totalPatientVisits,
         thisMonthVisits,
-        currentPayroll,
+        currentPayroll: isDoctor && currentPayroll ? payrollFields(currentPayroll) : currentPayroll,
         recentAttendance: doctor.attendances,
         recentLeaves: doctor.leaves,
-        payrollHistory: doctor.payrolls,
+        payrollHistory: isDoctor ? doctor.payrolls.map(payrollFields) : doctor.payrolls,
       },
     });
   } catch (error: any) {
     console.error("Failed to load doctor profile:", error);
-    return NextResponse.json(
-      { error: error?.message || "Failed to load doctor profile" },
-      { status: 500 }
-    );
+    return doctorPortalJson(
+      { error: "Failed to load doctor profile" },
+        500
+      );
   }
 }

@@ -4,11 +4,12 @@ import { getBiometricScannerAdapter } from "@/lib/biometrics/adapter";
 import { decryptBiometricTemplate } from "@/lib/biometrics/encryption";
 import { checkBiometricRateLimit } from "@/lib/biometrics/rate-limiter";
 import { createBiometricLoginToken } from "@/lib/biometrics/auth-token";
+import { getClientIp } from "@/lib/security/ip-restriction";
 import { CandidateTemplate, FingerPosition } from "@/lib/biometrics/types";
 
 export async function POST(req: NextRequest) {
   // Rate Limiting by client IP (Max 30 attempts per minute)
-  const ip = req.headers.get("x-forwarded-for") || "127.0.0.1";
+  const ip = getClientIp(req);
   const rateLimitKey = `auth-biometric-identify-${ip}`;
   const rateCheck = checkBiometricRateLimit(rateLimitKey, 30, 60000);
   if (!rateCheck.allowed) {
@@ -26,6 +27,9 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}));
     const { biometricHash, isMock, device } = body;
+    if (process.env.NODE_ENV === "production" && (isMock || biometricHash || body.template)) {
+      return NextResponse.json({ error: "Direct biometric templates and mocks are unavailable in production" }, { status: 403 });
+    }
 
     const adapter = getBiometricScannerAdapter();
 
@@ -63,7 +67,6 @@ export async function POST(req: NextRequest) {
           name: true,
           email: true,
           role: true,
-          biometricHash: true,
         },
       });
 

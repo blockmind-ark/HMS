@@ -49,7 +49,7 @@ export async function GET(req: NextRequest) {
           },
           sale: {
             include: {
-              patient: true,
+              patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } },
             },
           },
           processedBy: {
@@ -136,6 +136,16 @@ export async function POST(req: NextRequest) {
         throw Object.assign(new Error("Original sale invoice not found"), { status: 404 });
       }
 
+      // Never accept an inflated client refund price against an existing sale.
+      for (const item of items) {
+        const originalPrices = originalSale.items
+          .filter((sold: any) => sold.medicineId === item.medicineId)
+          .map((sold: any) => sold.unitPrice);
+        if (!originalPrices.some((price: number) => Math.abs(price - item.unitPrice) < 0.011)) {
+          throw Object.assign(new Error("Return unit price does not match the original sale"), { status: 400 });
+        }
+      }
+
       const requested = new Map<string, number>();
       for (const item of items) requested.set(item.medicineId, (requested.get(item.medicineId) ?? 0) + item.quantityReturned);
       for (const [medicineId, quantity] of Array.from(requested.entries())) {
@@ -163,11 +173,12 @@ export async function POST(req: NextRequest) {
       for (const item of items) {
         if (item.batchId) {
           const batch = await tx.stockBatch.findUnique({ where: { id: item.batchId } });
-          if (!batch || batch.medicineId !== item.medicineId) throw Object.assign(new Error("Invalid return batch"), { status: 400 });
+          if (!batch || batch.approvalStatus !== "APPROVED" || batch.medicineId !== item.medicineId) throw Object.assign(new Error("Invalid return batch"), { status: 400 });
         }
         if (!item.batchId) {
+          const soldBatchId = originalSale?.items.find((sold: { medicineId: string; stockBatchId: string | null }) => sold.medicineId === item.medicineId && sold.stockBatchId)?.stockBatchId;
           const defaultBatch = await tx.stockBatch.findFirst({
-            where: { medicineId: item.medicineId },
+            where: { medicineId: item.medicineId, approvalStatus: "APPROVED", ...(soldBatchId ? { id: soldBatchId } : {}) },
             orderBy: [{ createdAt: "desc" }],
           });
           if (defaultBatch) {
@@ -207,7 +218,7 @@ export async function POST(req: NextRequest) {
           },
           sale: {
             include: {
-              patient: true,
+              patient: { select: { id: true, patientUid: true, name: true, phone: true, age: true, gender: true, cnic: true, createdAt: true, updatedAt: true } },
             },
           },
           processedBy: {

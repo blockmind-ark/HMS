@@ -11,9 +11,7 @@ import {
   CreditCard,
   AlertCircle,
   CheckCircle2,
-  Edit2,
   Trash2,
-  X,
   RefreshCw,
   Layers,
   ArrowUpDown,
@@ -21,6 +19,9 @@ import {
   Package,
   Upload,
 } from "lucide-react";
+import { StockIntakeForm, type IntakeCatalogItem } from "../pharmacy/StockIntakeForm";
+import { StockRequestDetails, useStockRequest } from "../pharmacy/StockRequestDetails";
+import { fieldsFromSnapshot, type IntakeFields } from "@/lib/pharmacy/intake-fields";
 import { MedicineCsvImportModal } from "../admin/MedicineCsvImportModal";
 
 export interface MedicineInventoryItem {
@@ -40,6 +41,20 @@ export interface MedicineInventoryItem {
   expiryDate: string | Date;
   isCredit: boolean;
   createdAt: string | Date;
+  catalog: IntakeCatalogItem | null;
+  approvalId: string | null;
+  approvalStatus: string | null;
+  submittedAt: string | null;
+  decidedAt: string | null;
+  rejectionReason: string | null;
+  revision?: number;
+  canCorrect: boolean;
+  hasCorrection: boolean;
+  purchaseDate: string | null;
+  mfgDate: string | null;
+  supplierName: string | null;
+  threshold: number;
+  perOff: number;
 }
 
 interface SummaryData {
@@ -56,8 +71,10 @@ interface SummaryData {
 
 export function MedicinePurchaseSheetView({
   portalRole = "PHARMACIST",
+  approvalFocus,
 }: {
   portalRole?: "ADMIN" | "PHARMACIST";
+  approvalFocus?: { id: string };
 }) {
   const [medicines, setMedicines] = useState<MedicineInventoryItem[]>([]);
   const [summary, setSummary] = useState<SummaryData | null>(null);
@@ -78,47 +95,20 @@ export function MedicinePurchaseSheetView({
   const [editingItem, setEditingItem] = useState<MedicineInventoryItem | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
-  // Form State
-  const [formSNo, setFormSNo] = useState("");
-  const [formItemName, setFormItemName] = useState("");
-  const [formSpec, setFormSpec] = useState("");
-  const [formPkgPacks, setFormPkgPacks] = useState("10");
-  const [formNosPerPack, setFormNosPerPack] = useState("30");
-  const [formPerPackCost, setFormPerPackCost] = useState("450");
-  const [formSellingPrice, setFormSellingPrice] = useState("20");
-  const [formBatchNo, setFormBatchNo] = useState("");
-  const [formExpiryDate, setFormExpiryDate] = useState("");
-  const [formIsCredit, setFormIsCredit] = useState(false);
-  const [formSubmitting, setFormSubmitting] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [rejectedOnly, setRejectedOnly] = useState(false);
+  const [editingDraft, setEditingDraft] = useState<Partial<IntakeFields>>();
+  const [viewApproval, setViewApproval] = useState<string | null>(null);
 
-  // Auto-calculated Form Previews
-  const calcQtyPurchased = useMemo(() => {
-    const p = Math.max(1, parseInt(formPkgPacks) || 1);
-    const n = Math.max(1, parseInt(formNosPerPack) || 1);
-    return p * n;
-  }, [formPkgPacks, formNosPerPack]);
+  useEffect(() => {
+    const notify = window.setTimeout(() => {
+      const id = approvalFocus?.id ?? new URLSearchParams(window.location.search).get("stockApproval");
+      if (id) setViewApproval(id);
+    }, 0);
+    return () => window.clearTimeout(notify);
+  }, [approvalFocus]);
 
-  const calcTotalCost = useMemo(() => {
-    const p = Math.max(1, parseInt(formPkgPacks) || 1);
-    const c = Math.max(0, parseFloat(formPerPackCost) || 0);
-    return Number((p * c).toFixed(2));
-  }, [formPkgPacks, formPerPackCost]);
-
-  const calcPerUnitCost = useMemo(() => {
-    const n = Math.max(1, parseInt(formNosPerPack) || 1);
-    const c = Math.max(0, parseFloat(formPerPackCost) || 0);
-    return Number((c / n).toFixed(2));
-  }, [formNosPerPack, formPerPackCost]);
-
-  const calcTotalValue = useMemo(() => {
-    const sp = Math.max(0, parseFloat(formSellingPrice) || 0);
-    return Number((calcQtyPurchased * sp).toFixed(2));
-  }, [calcQtyPurchased, formSellingPrice]);
-
-  const calcMargin = useMemo(() => {
-    return calcTotalValue - calcTotalCost;
-  }, [calcTotalValue, calcTotalCost]);
+  const [feedback, setFeedback] = useState("");
+  const [cancelling, setCancelling] = useState(false);
 
   const fetchMedicines = async () => {
     setLoading(true);
@@ -158,116 +148,75 @@ export function MedicinePurchaseSheetView({
 
   const handleOpenAddModal = () => {
     setEditingItem(null);
-    setFormSNo(String((medicines.length ? Math.max(...medicines.map((m) => m.sNo)) : 0) + 1));
-    setFormItemName("");
-    setFormSpec("Tab");
-    setFormPkgPacks("10");
-    setFormNosPerPack("30");
-    setFormPerPackCost("450");
-    setFormSellingPrice("20");
-    setFormBatchNo("");
-    const futureDate = new Date();
-    futureDate.setFullYear(futureDate.getFullYear() + 2);
-    setFormExpiryDate(futureDate.toISOString().split("T")[0]);
-    setFormIsCredit(false);
-    setFormError(null);
+    setEditingDraft(undefined);
     setIsModalOpen(true);
   };
 
-  const handleOpenEditModal = (item: MedicineInventoryItem) => {
+  const openEditingDraft = (item: MedicineInventoryItem, draft: Partial<IntakeFields>) => {
+    setViewApproval(null);
     setEditingItem(item);
-    setFormSNo(String(item.sNo));
-    setFormItemName(item.itemName);
-    setFormSpec(item.formPotencySpec);
-    setFormPkgPacks(String(item.pkgPacks));
-    setFormNosPerPack(String(item.nosPerPack));
-    setFormPerPackCost(String(item.perPackCost));
-    setFormSellingPrice(String(item.perUnitSelling));
-    setFormBatchNo(item.batchNo);
-    const exp = new Date(item.expiryDate).toISOString().split("T")[0];
-    setFormExpiryDate(exp);
-    setFormIsCredit(item.isCredit);
-    setFormError(null);
+    setEditingDraft(draft);
     setIsModalOpen(true);
   };
 
-  const handleSaveMedicine = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formItemName.trim()) {
-      setFormError("Product / Item Name is required.");
-      return;
-    }
-    if (!formSpec.trim()) {
-      setFormError("Form / Potency / Specification is required.");
-      return;
-    }
-    if (!formBatchNo.trim()) {
-      setFormError("Batch number is required.");
-      return;
-    }
-    if (!formExpiryDate) {
-      setFormError("Expiry date is required.");
-      return;
-    }
-
-    setFormSubmitting(true);
-    setFormError(null);
-
-    const payload = {
-      sNo: formSNo ? parseInt(formSNo) : undefined,
-      itemName: formItemName,
-      formPotencySpec: formSpec,
-      pkgPacks: formPkgPacks,
-      nosPerPack: formNosPerPack,
-      perPackCost: formPerPackCost,
-      perUnitSelling: formSellingPrice,
-      batchNo: formBatchNo,
-      expiryDate: formExpiryDate,
-      isCredit: formIsCredit,
-    };
-
+  const handleOpenEditModal = async (item: MedicineInventoryItem) => {
     try {
-      const url = editingItem
-        ? `/api/inventory/medicines/${editingItem.id}`
-        : `/api/inventory/medicines`;
-      const method = editingItem ? "PUT" : "POST";
-
-      const res = await fetch(url, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-
-      const data = await res.json();
-      if (res.ok) {
-        setIsModalOpen(false);
-        fetchMedicines();
-      } else {
-        setFormError(data.error || "Failed to save medicine inventory entry.");
-      }
-    } catch (err: any) {
-      setFormError(err?.message || "Network error saving medicine entry.");
-    } finally {
-      setFormSubmitting(false);
+      const response = await fetch(`/api/pharmacy/stock-requests/${item.approvalId}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Unable to load the request.");
+      const snapshot = item.approvalStatus === "REJECTED" ? data.request.mostRecentSubmission : data.request.details;
+      openEditingDraft(item, fieldsFromSnapshot(snapshot));
+    } catch (error) {
+      setFeedback(error instanceof Error ? error.message : "Unable to load the request.");
     }
   };
 
   const handleDelete = async (id: string) => {
+    setCancelling(true);
     try {
       const res = await fetch(`/api/inventory/medicines/${id}`, {
-        method: "DELETE",
+        method: "DELETE", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revision: medicines.find(medicine => medicine.id === id)?.revision }),
       });
-      if (res.ok) {
-        setDeleteConfirmId(null);
-        fetchMedicines();
-      } else {
-        const data = await res.json();
-        alert(data.error || "Failed to delete medicine entry.");
-      }
-    } catch (err: any) {
-      alert(err?.message || "Failed to delete medicine entry.");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Unable to cancel the purchase.");
+      setDeleteConfirmId(null);
+      setFeedback("Purchase cancelled. Its history remains in the sheet.");
+      await fetchMedicines();
+    } catch (error) {
+      setDeleteConfirmId(null);
+      setFeedback(error instanceof Error ? error.message : "Unable to cancel the purchase.");
+    } finally {
+      setCancelling(false);
     }
   };
+
+  function purchaseStatus(item: MedicineInventoryItem) {
+    const status = item.approvalStatus?.toLowerCase() ?? "Historical";
+    return <div className="mt-1 text-[11px] text-slate-600">
+      <strong className="capitalize">{status}</strong>
+      {item.submittedAt && <div>Submitted {new Date(item.submittedAt).toLocaleString("en-PK")}</div>}
+      {item.decidedAt && <div>{status === "approved" ? "Approved" : "Decided"} {new Date(item.decidedAt).toLocaleString("en-PK")}</div>}
+      {item.rejectionReason && <div className="text-rose-700"><strong>Rejection reason</strong> {item.rejectionReason}</div>}
+    </div>;
+  }
+
+  function purchaseActions(item: MedicineInventoryItem) {
+    if (!item.approvalId || (!item.canCorrect && portalRole !== "ADMIN")) return null;
+    return <div className="flex flex-wrap items-center justify-center gap-2">
+      <button type="button" onClick={() => setViewApproval(item.approvalId)} className="rounded-lg border px-2 py-2 font-bold text-slate-700">
+        View Details
+      </button>
+      {item.canCorrect && (item.approvalStatus === "PENDING" || (item.approvalStatus === "REJECTED" && !item.hasCorrection)) &&
+        <button type="button" onClick={() => void handleOpenEditModal(item)} className="rounded-lg border border-emerald-200 px-2 py-2 font-bold text-emerald-800">
+          {item.approvalStatus === "REJECTED" ? "Edit Request" : "Edit pending"}
+        </button>}
+      {item.canCorrect && item.approvalStatus === "PENDING" &&
+        <button type="button" onClick={() => setDeleteConfirmId(item.id)} className="rounded-lg border border-rose-200 px-2 py-2 font-bold text-rose-700">
+          Cancel request
+        </button>}
+    </div>;
+  }
 
   const handleExportCSV = () => {
     const params = new URLSearchParams({ filterCredit });
@@ -283,22 +232,25 @@ export function MedicinePurchaseSheetView({
     }
   };
 
-  // Pagination Slice
-  const totalPages = Math.ceil(medicines.length / pageSize) || 1;
+  const visibleMedicines = useMemo(() => rejectedOnly
+    ? medicines.filter(item => item.approvalStatus === "REJECTED" && (item.canCorrect || portalRole === "ADMIN"))
+    : medicines, [medicines, rejectedOnly, portalRole]);
+  const totalPages = Math.ceil(visibleMedicines.length / pageSize) || 1;
   const paginatedMedicines = useMemo(() => {
-    if (pageSize >= 300) return medicines;
-    const start = (currentPage - 1) * pageSize;
-    return medicines.slice(start, start + pageSize);
-  }, [medicines, currentPage, pageSize]);
+    if (pageSize >= 300) return visibleMedicines;
+    const start = (Math.min(currentPage, totalPages) - 1) * pageSize;
+    return visibleMedicines.slice(start, start + pageSize);
+  }, [visibleMedicines, currentPage, pageSize, totalPages]);
 
   return (
     <div className="space-y-6 animate-in fade-in pb-12">
+      {feedback && <p role="status" className="rounded-xl bg-emerald-50 p-3 text-xs font-semibold text-emerald-900">{feedback}</p>}
       {/* Top Banner & Header */}
       <div className="min-w-0 bg-white p-3 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-lg px-3 py-2 text-[10px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-200">
-              Complete Formulary · 289 Items
+              Medicine purchase records
             </span>
             <span className="text-xs text-slate-500 font-medium">
               Ruqayya Medical Center Pharmacy &amp; Hospital Stock Sheet
@@ -352,6 +304,14 @@ export function MedicinePurchaseSheetView({
         </div>
       </div>
 
+      <nav aria-label="Purchase request status" className="flex gap-2 text-xs">
+        {([["All purchases", false], ["Rejected requests", true]] as const).map(([label, rejected]) =>
+          <button type="button" key={label} aria-pressed={rejectedOnly === rejected}
+            onClick={() => { setRejectedOnly(rejected); setCurrentPage(1); }}
+            className={`rounded-xl border px-3 py-2 font-bold ${rejectedOnly === rejected ? "bg-emerald-50 text-emerald-900" : "bg-white text-slate-600"}`}>
+            {label}
+          </button>)}
+      </nav>
       {/* 4 Summary Metric Cards (Visible in Admin Portal, hidden in Pharmacy Portal as requested) */}
       {summary && portalRole === "ADMIN" && (
         <div className="grid grid-cols-2 gap-2.5 sm:gap-4 lg:grid-cols-4">
@@ -441,7 +401,7 @@ export function MedicinePurchaseSheetView({
           <Search className="w-4 h-4 absolute left-3.5 top-3 text-slate-400" />
           <input
             type="text"
-            placeholder="Search 289 medicines, forms, batch numbers..."
+            placeholder="Search medicines, forms, batch numbers..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full pl-10 pr-4 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none text-slate-900"
@@ -525,7 +485,7 @@ export function MedicinePurchaseSheetView({
           {paginatedMedicines.map((m) => <article key={m.id} className="min-w-0 space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
             <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0 flex-1"><p className="break-words text-sm font-extrabold text-slate-900">{m.itemName}</p><p className="break-words text-xs text-slate-500">{m.formPotencySpec}</p></div><span className={`rounded-lg px-2 py-1 text-[11px] font-bold ${m.isCredit ? "bg-amber-100 text-amber-900" : "bg-emerald-100 text-emerald-900"}`}>{m.isCredit ? "Credit" : "Cash"}</span></div>
             <div className="grid grid-cols-2 gap-3 text-xs"><div><p className="text-slate-500">Quantity purchased</p><p className="font-bold">{m.qtyPurchased.toLocaleString()} units</p><p className="text-[10px] text-slate-500">{m.pkgPacks} packs × {m.nosPerPack}</p></div><div><p className="text-slate-500">Batch / Expiry</p><p className="break-all font-bold">{m.batchNo}</p><p>{new Date(m.expiryDate).toLocaleDateString("en-GB")}</p></div><div><p className="text-slate-500">Total cost</p><p className="font-extrabold">Rs. {m.totalCost.toLocaleString()}</p></div><div><p className="text-slate-500">Stock value</p><p className="font-extrabold text-emerald-700">Rs. {m.totalValue.toLocaleString()}</p></div><div><p className="text-slate-500">Cost per unit</p><p className="font-bold">Rs. {m.perUnitCost.toFixed(2)}</p></div><div><p className="text-slate-500">Selling per unit</p><p className="font-bold">Rs. {m.perUnitSelling.toFixed(2)}</p></div></div>
-            <div className="grid grid-cols-2 gap-2 border-t border-slate-200 pt-3"><button type="button" onClick={() => handleOpenEditModal(m)} className="min-h-11 rounded-lg border border-emerald-200 bg-emerald-50 text-xs font-bold text-emerald-800">Edit entry</button><button type="button" onClick={() => setDeleteConfirmId(m.id)} className="min-h-11 rounded-lg border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700">Delete entry</button></div>
+            {purchaseStatus(m)}{purchaseActions(m)}
           </article>)}
           {!loading && paginatedMedicines.length === 0 && <p className="py-6 text-center text-xs text-slate-500">No purchase entries match these filters.</p>}
         </div>}
@@ -689,22 +649,7 @@ export function MedicinePurchaseSheetView({
                           </td>
 
                           <td className="py-2.5 px-2.5 text-center whitespace-nowrap">
-                            <div className="flex items-center justify-center gap-1">
-                              <button
-                                onClick={() => handleOpenEditModal(m)}
-                                className="p-1.5 text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
-                                title="Edit Medicine Entry"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={() => setDeleteConfirmId(m.id)}
-                                className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                                title="Delete Medicine Entry"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
+                            {purchaseStatus(m)}{purchaseActions(m)}
                           </td>
                         </tr>
                       );
@@ -954,22 +899,7 @@ export function MedicinePurchaseSheetView({
 
                       {/* Actions */}
                       <td className="py-2.5 px-2.5 text-center whitespace-nowrap">
-                        <div className="flex items-center justify-center gap-1">
-                          <button
-                            onClick={() => handleOpenEditModal(m)}
-                            className="p-1.5 text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
-                            title="Edit Medicine Entry"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => setDeleteConfirmId(m.id)}
-                            className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                            title="Delete Medicine Entry"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        {purchaseStatus(m)}{purchaseActions(m)}
                       </td>
                     </tr>
                   );
@@ -1071,269 +1001,26 @@ export function MedicinePurchaseSheetView({
       {/* MODAL: Record or Edit Medicine Purchase */}
       {/* ------------------------------------------------------------- */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full overflow-hidden border border-slate-200">
-            {/* Modal Header */}
-            <div className="p-5 bg-gradient-to-r from-slate-900 to-emerald-950 text-white flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-extrabold flex items-center gap-2">
-                  <Pill className="w-5 h-5 text-emerald-400" />
-                  <span>
-                    {editingItem ? "Edit Medicine Purchase Sheet Entry" : "Record New Medicine Stock Entry"}
-                  </span>
-                </h3>
-                <p className="text-xs text-slate-400">
-                  Matches exact hospital purchase sheet columns with real-time auto-calculations
-                </p>
-              </div>
-              <button
-                onClick={() => setIsModalOpen(false)}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Modal Form */}
-            <form onSubmit={handleSaveMedicine} className="p-6 space-y-4 text-xs">
-              {formError && (
-                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl flex items-center gap-2 font-semibold">
-                  <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
-                  <span>{formError}</span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {/* S.No */}
-                <div className="space-y-1">
-                  <label className="block font-bold text-slate-700">
-                    S.No (Catalog Index)
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={formSNo}
-                    onChange={(e) => setFormSNo(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none font-mono font-bold text-slate-900"
-                  />
-                </div>
-
-                {/* Item / Product Name */}
-                <div className="space-y-1 md:col-span-2">
-                  <label className="block font-bold text-slate-700">
-                    Item / Product Name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Augmentin, Panadol, Brufen"
-                    value={formItemName}
-                    onChange={(e) => setFormItemName(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none font-bold text-slate-900"
-                  />
-                </div>
-
-                {/* Form / Potency / Specification */}
-                <div className="space-y-1 md:col-span-3">
-                  <label className="block font-bold text-slate-700">
-                    Form / Potency / Specification *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. 625mg Tab, 120ml Susp, 1g Inj, 400mcg Cap"
-                    value={formSpec}
-                    onChange={(e) => setFormSpec(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none font-medium text-slate-900"
-                  />
-                </div>
-
-                {/* PKGPacks */}
-                <div className="space-y-1">
-                  <label className="block font-bold text-slate-700">
-                    PKGPacks (Boxes) *
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={formPkgPacks}
-                    onChange={(e) => setFormPkgPacks(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none font-mono font-bold text-slate-900"
-                  />
-                </div>
-
-                {/* Nos Per pack */}
-                <div className="space-y-1">
-                  <label className="block font-bold text-slate-700">
-                    Nos Per pack (Units/Box) *
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={formNosPerPack}
-                    onChange={(e) => setFormNosPerPack(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none font-mono font-bold text-slate-900"
-                  />
-                </div>
-
-                {/* Per pack Cost */}
-                <div className="space-y-1">
-                  <label className="block font-bold text-slate-700">
-                    Per pack Cost (Rs.) *
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    required
-                    value={formPerPackCost}
-                    onChange={(e) => setFormPerPackCost(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none font-mono font-bold text-slate-900"
-                  />
-                </div>
-
-                {/* Per Tab (Selling) */}
-                <div className="space-y-1">
-                  <label className="block font-bold text-slate-700">
-                    Per Tab / Unit Selling (Rs.) *
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    required
-                    value={formSellingPrice}
-                    onChange={(e) => setFormSellingPrice(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none font-mono font-bold text-emerald-700"
-                  />
-                </div>
-
-                {/* Batch no */}
-                <div className="space-y-1">
-                  <label className="block font-bold text-slate-700">
-                    Batch no *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. AUG-26020"
-                    value={formBatchNo}
-                    onChange={(e) => setFormBatchNo(e.target.value.toUpperCase())}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none font-mono font-bold text-slate-900"
-                  />
-                </div>
-
-                {/* Expiry */}
-                <div className="space-y-1">
-                  <label className="block font-bold text-slate-700">
-                    Expiry Date *
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={formExpiryDate}
-                    onChange={(e) => setFormExpiryDate(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none font-bold text-slate-900"
-                  />
-                </div>
-              </div>
-
-              {/* Credit Status Toggle */}
-              <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 flex items-center justify-between">
-                <div>
-                  <span className="font-bold text-slate-900 block">Purchase Credit Status</span>
-                  <span className="text-[11px] text-slate-500">
-                    Is this medicine supplied on vendor credit terms or paid in cash?
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setFormIsCredit(false)}
-                    className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-all ${
-                      !formIsCredit
-                        ? "bg-emerald-600 text-white shadow-sm"
-                        : "bg-slate-200 text-slate-700 hover:bg-slate-300"
-                    }`}
-                  >
-                    Cash Paid
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFormIsCredit(true)}
-                    className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-all ${
-                      formIsCredit
-                        ? "bg-amber-600 text-white shadow-sm"
-                        : "bg-slate-200 text-slate-700 hover:bg-slate-300"
-                    }`}
-                  >
-                    Credit
-                  </button>
-                </div>
-              </div>
-
-              {/* Live Formula Calculations Preview */}
-              <div className="p-4 bg-gradient-to-r from-emerald-50 to-teal-50 rounded-2xl border border-emerald-200 space-y-2">
-                <span className="text-[10px] font-black uppercase tracking-wider text-emerald-900 block">
-                  Real-Time Auto-Calculations
-                </span>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-slate-700 font-mono text-[11px]">
-                  <div>
-                    <span className="text-slate-500 block text-[9px] uppercase font-bold">Qty Pur:</span>
-                    <strong className="text-blue-900 text-xs">{calcQtyPurchased} units</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 block text-[9px] uppercase font-bold">Per Tab Cost:</span>
-                    <strong className="text-slate-900 text-xs">Rs. {calcPerUnitCost.toFixed(2)}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 block text-[9px] uppercase font-bold">Total cost:</span>
-                    <strong className="text-amber-900 text-xs">Rs. {calcTotalCost.toLocaleString()}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 block text-[9px] uppercase font-bold">T.Value:</span>
-                    <strong className="text-emerald-950 text-xs">Rs. {calcTotalValue.toLocaleString()}</strong>
-                  </div>
-                </div>
-              </div>
-
-              {/* Submit / Cancel Buttons */}
-              <div className="pt-3 flex items-center justify-end gap-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl font-bold text-xs transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={formSubmitting}
-                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-md transition-all active:scale-[0.98] disabled:opacity-50"
-                >
-                  {formSubmitting ? (
-                    <>
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Saving...</span>
-                    </>
-                  ) : (
-                    <>
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>{editingItem ? "Update Medicine Record" : "Save Medicine Entry"}</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <StockIntakeForm source="PURCHASE_SHEET" purchaseId={editingItem?.id} revision={editingItem?.revision}
+          resubmit={editingItem?.approvalStatus === "REJECTED"} fixedCatalog={editingItem?.catalog ?? undefined}
+          initial={editingDraft} rejectionReason={editingItem?.rejectionReason}
+          onClose={() => setIsModalOpen(false)}
+          onSuccess={status => {
+            setIsModalOpen(false);
+            setFeedback(status === "PENDING" ? "Purchase is pending Admin receiving and approval." : `Purchase status: ${status.toLowerCase()}.`);
+            void fetchMedicines();
+          }}
+        />
       )}
 
-      {/* ------------------------------------------------------------- */}
-      {/* MODAL: Delete Confirmation */}
-      {/* ------------------------------------------------------------- */}
+      {viewApproval && <PurchaseRequestDialog key={viewApproval} id={viewApproval} onClose={() => setViewApproval(null)}
+        onEdit={(id, draft) => {
+          const item = medicines.find(medicine => medicine.approvalId === id);
+          if (item?.canCorrect) openEditingDraft(item, draft);
+        }}
+        canEdit={medicines.some(item => item.approvalId === viewApproval && item.canCorrect && !item.hasCorrection)}
+      />}
+
       {deleteConfirmId && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in">
           <div className="bg-white rounded-3xl shadow-2xl max-w-sm w-full p-6 text-center space-y-4 border border-slate-200">
@@ -1342,10 +1029,10 @@ export function MedicinePurchaseSheetView({
             </div>
             <div>
               <h4 className="text-base font-extrabold text-slate-900">
-                Delete Medicine Entry?
+                Cancel pending purchase?
               </h4>
               <p className="text-xs text-slate-500 mt-1">
-                This will remove the medicine from the 289-item hospital inventory sheet.
+                The request will be closed and retained in purchase history.
               </p>
             </div>
             <div className="flex items-center justify-center gap-2 pt-2">
@@ -1357,9 +1044,10 @@ export function MedicinePurchaseSheetView({
               </button>
               <button
                 onClick={() => handleDelete(deleteConfirmId)}
+                disabled={cancelling}
                 className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs shadow-md"
               >
-                Yes, Delete
+                Cancel purchase
               </button>
             </div>
           </div>
@@ -1379,3 +1067,30 @@ export function MedicinePurchaseSheetView({
   );
 }
 
+
+function PurchaseRequestDialog({ id, onClose, onEdit, canEdit }: {
+  id: string;
+  onClose: () => void;
+  onEdit: (id: string, fields: IntakeFields) => void;
+  canEdit: boolean;
+}) {
+  const { request, error } = useStockRequest(id);
+  return <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/60 p-4">
+    <section role="dialog" aria-modal="true" aria-labelledby="purchase-request-title" className="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
+      <header className="sticky top-0 z-10 flex justify-between bg-slate-900 p-4 text-white">
+        <h2 id="purchase-request-title" className="text-sm font-bold">{request?.details.medicineName ?? "Purchase request"}</h2>
+        <button type="button" onClick={onClose}>Close</button>
+      </header>
+      <div className="space-y-4 p-5 text-xs">
+        {!request && !error && <p role="status">Loading request…</p>}
+        {error && <p role="alert" className="text-rose-800">{error}</p>}
+        {request && <>
+          {canEdit && request.status === "REJECTED" && !request.successor &&
+            <button type="button" className="rounded-xl bg-emerald-700 px-3 py-2 font-bold text-white"
+              onClick={() => onEdit(id, fieldsFromSnapshot(request.mostRecentSubmission))}>Edit Request</button>}
+          <StockRequestDetails request={request} />
+        </>}
+      </div>
+    </section>
+  </div>;
+}
